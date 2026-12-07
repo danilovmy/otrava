@@ -48,7 +48,8 @@
     <svg class="chart" id="detChart"></svg>
   </div>
   <ul id="list"><li class="muted">Загрузка…</li></ul>
-  <p class="muted" style="font-size:12px">Данные: <span id="src"></span></p>
+  <p class="muted" style="font-size:12px">Данные: <span id="src"></span> · <span id="every"></span><br><span id="note"></span>
+  <a href="#" id="tok">свой токен GitHub (быстрее)</a></p>
 </div>
 <div id="map"></div>
 
@@ -58,16 +59,47 @@
 const qs = new URLSearchParams(location.search);
 const REPO = qs.get('repo') || 'danilovmy/otrava';
 const BRANCH = qs.get('branch') || 'data';
-const RAW = qs.get('raw') || `https://raw.githubusercontent.com/${REPO}/${BRANCH}/`; // ?raw= — для локального теста
+const LOCAL = qs.get('raw'); // ?raw=http://localhost:8765/ — локальный тест без GitHub
 document.getElementById('src').textContent = `${REPO} @ ${BRANCH}`;
 
-// raw.githubusercontent.com кеширует файлы ~5 мин; уникальный ?t= обходит кеш CDN.
-async function getJson(path, fresh = true) {
-  const r = await fetch(RAW + path + (fresh ? `?t=${Date.now()}` : ''), { cache: 'no-store' });
+// raw.githubusercontent.com кеширует файл по пути ~5 мин (query-параметры не помогают, 404 тоже кешируется).
+// Поэтому: раз в минуту узнаём SHA последнего коммита ветки через API (условный запрос с ETag:
+// ответ 304 не тратит лимит 60 запросов/час), а файлы читаем по адресу с этим SHA — он неизменяемый и всегда свежий.
+// Свой токен (кнопка внизу, хранится только в этом браузере) поднимает лимит до 5000/час → опрос раз в 10 с.
+const TOKEN = localStorage.getItem('otravaGhToken') || '';
+const POLL_MS = LOCAL ? 5000 : TOKEN ? 10000 : 65000;
+let headSha = null, headEtag = null, pausedUntil = 0;
+
+async function refreshHead() {
+  if (LOCAL) return true;
+  if (Date.now() < pausedUntil) return false;
+  const h = { Accept: 'application/vnd.github+json' };
+  if (headEtag) h['If-None-Match'] = headEtag;
+  if (TOKEN) h.Authorization = 'Bearer ' + TOKEN;
+  const r = await fetch(`https://api.github.com/repos/${REPO}/branches/${BRANCH}`, { headers: h, cache: 'no-store' });
+  if (r.status === 304) return false;
+  if (r.status === 403 || r.status === 429) {
+    const reset = +r.headers.get('x-ratelimit-reset');
+    pausedUntil = reset ? reset * 1000 : Date.now() + 300000;
+    setNote('Лимит GitHub API исчерпан, продолжу в ' + new Date(pausedUntil).toLocaleTimeString('ru-RU'));
+    return false;
+  }
+  if (!r.ok) throw new Error('branch: ' + r.status);
+  headEtag = r.headers.get('etag');
+  const sha = (await r.json()).commit.sha;
+  if (sha === headSha) return false;
+  headSha = sha; setNote('');
+  return true;
+}
+
+async function getJson(path) {
+  const url = LOCAL ? `${LOCAL}${path}?t=${Date.now()}` : `https://raw.githubusercontent.com/${REPO}/${headSha}/${path}`;
+  const r = await fetch(url);
   if (r.status === 404) return null;
   if (!r.ok) throw new Error(`${path}: ${r.status}`);
   return r.json();
 }
+function setNote(t) { document.getElementById('note').textContent = t; }
 
 // ---------- карта ----------
 const map = L.map('map').setView([48.2, 16.37], 12);
@@ -160,15 +192,6 @@ async function pollActive() {
   } catch (e) { console.warn(e); }
 }
 
-async function pollChunks() {
-  if (!live.id || live.info?.status !== 'recording') return;
-  try {
-    let got = false;
-    while (await loadChunk(live.next)) { live.next++; got = true; }
-    if (got) { live.points.sort((x, y) => x.t - y.t); renderLive(); }
-  } catch (e) { console.warn(e); }
-}
-
 function renderLive(fit) {
   const st = document.getElementById('liveStatus');
   const a = live.info;
@@ -227,7 +250,7 @@ async function loadIndex() {
 async function openTrack(t, li) {
   document.querySelectorAll('li.sel').forEach(x => x.classList.remove('sel'));
   li.classList.add('sel');
-  const tr = await getJson(t.file || `tracks/${t.id}.json`, false); // завершённые файлы не меняются
+  const tr = await getJson(t.file || `tracks/${t.id}.json`);
   if (!tr) return;
   const c = calc(tr.points || []);
   viewingHistory = true; liveLine.remove(); liveDot.remove();
@@ -246,11 +269,23 @@ async function openTrack(t, li) {
 }
 
 // ---------- циклы опроса (без перезагрузки страницы) ----------
-pollActive();
-loadIndex();
-setInterval(pollChunks, 5000);     // новый кусок трека
-setInterval(pollActive, 30000);    // смена/завершение трека
-setInterval(loadIndex, 120000);    // список завершённых
+async function tick() {
+  try {
+    if (!(await refreshHead())) { if (live.info) renderLive(); return; }
+    await pollActive();
+    await loadIndex();
+  } catch (e) { console.warn(e); setNote(e.message); }
+}
+document.getElementById('every').textContent = 'обновление раз в ' + POLL_MS / 1000 + ' с';
+document.getElementById('tok').onclick = e => {
+  e.preventDefault();
+  const t = prompt('GitHub token (только чтение; хранится в этом браузере). Пусто — удалить.', TOKEN);
+  if (t === null) return;
+  t.trim() ? localStorage.setItem('otravaGhToken', t.trim()) : localStorage.removeItem('otravaGhToken');
+  location.reload();
+};
+tick();
+setInterval(tick, POLL_MS);
 setInterval(() => live.info && renderLive(), 10000); // «N с назад»
 </script>
 </body>
