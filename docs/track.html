@@ -239,21 +239,31 @@ function axis() {
     band.style.left = X(P[a].el) / 10 + '%'; band.style.width = (X(P[b].el) - X(P[a].el)) / 10 + '%';
     box.appendChild(band);
   }
-  marks.forEach((m, k) => {
+  // вне кругов (подход от парковки до К1 и хвост после End) — серым
+  for (const [a, b] of [[0, lapStart], [lapEnd, P.length - 1]]) if (b > a) {
+    const g = document.createElement('div');
+    g.className = 'band'; g.style.background = '#868e96';
+    g.style.left = X(P[a].el) / 10 + '%'; g.style.width = (X(P[b].el) - X(P[a].el)) / 10 + '%';
+    box.appendChild(g);
+  }
+  const flags = [{ i: lapStart, label: 'К1', set: i => { lapStart = i; } },
+    ...marks.map((m, k) => ({ i: m, label: 'К' + (k + 2), del: () => marks.splice(k, 1), set: i => { marks[k] = i; } })),
+    { i: lapEnd, label: 'End', set: i => { lapEnd = i; } }];
+  flags.forEach(fl => {
     const f = document.createElement('div');
-    f.className = 'mk'; f.style.left = X(P[m].el) / 10 + '%';
-    f.innerHTML = `<span>К${k + 2}<b title="удалить">×</b></span>`;
-    f.querySelector('b').addEventListener('pointerdown', e => { e.stopPropagation(); marks.splice(k, 1); lapsChanged(); });
+    f.className = 'mk'; f.style.left = X(P[fl.i].el) / 10 + '%';
+    f.innerHTML = `<span>${fl.label}${fl.del ? '<b title="удалить">×</b>' : ''}</span>`;
+    if (fl.del) f.querySelector('b').addEventListener('pointerdown', e => { e.stopPropagation(); fl.del(); lapsChanged(); });
     f.addEventListener('pointerdown', e => {
       e.stopPropagation(); e.preventDefault(); try { f.setPointerCapture(e.pointerId); } catch (_) {}
       const r = box.getBoundingClientRect();
       const at = ev => nearestByTime(P[0].t + Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)) * DUR * 1000);
-      f.onpointermove = ev => { ev.stopPropagation(); const i = at(ev); f.style.left = X(P[i].el) / 10 + '%'; f._i = i; };
+      f.onpointermove = ev => { ev.stopPropagation(); f.style.left = X(P[at(ev)].el) / 10 + '%'; };
       f.onpointerup = ev => {
         ev.stopPropagation();
         f.onpointermove = f.onpointerup = null;
         const i = at(ev);
-        if (i !== m) { marks[k] = i; lapsChanged(); }
+        if (i !== fl.i) { fl.set(i); lapsChanged(); }
       };
     });
     box.appendChild(f);
@@ -269,8 +279,8 @@ function info() {
     `<span>${p.avg.toFixed(1)} <span class="muted">/</span> ${p.v.toFixed(1)} <span class="muted">км/ч</span></span>`,
   ].join('');
   const box = document.getElementById('info');
-  const pct = Math.min(88, Math.max(12, X(p.el) / 10));
-  box.innerHTML = `<div style="left:${pct}%">${parts}</div>`;
+  const pct = X(p.el) / 10, shift = pct < 25 ? '0' : pct > 75 ? '-100%' : '-50%'; // у краёв не вылезать за экран
+  box.innerHTML = `<div style="left:${pct}%;transform:translateX(${shift})">${parts}</div>`;
   cursor.setLatLng([p.lat, p.lon]).addTo(map)
     .bindTooltip(parts, { permanent: true, direction: 'top', offset: [0, -10], className: 'pt' }).openTooltip();
   if (!map.getBounds().contains(cursor.getLatLng())) map.panTo(cursor.getLatLng());
@@ -312,29 +322,44 @@ function passes(r) {
       best = -1; bestD = Infinity; away = false;
     }
   }
-  return out.filter(i => TOTAL - P[i].d > 100); // финиш у старта — конец последнего круга, не новый круг
+  if (best >= 0) out.push(best); // проход у самого конца записи
+  return out;
 }
+// К1 — опорная точка на трассе; End — последний проход через неё, если после него трек короче полкруга
+// (дошёл до машины, выключил позже). Иначе End — конец записи.
 function autoLaps() {
-  let best = [];
+  let r0 = 0, ps0 = [];
   for (let r = 0; r < P.length && P[r].el <= Math.min(300, DUR / 4); r++) {
     if (P[r].v < 3) continue; // стоял на месте — направления нет
     const ps = passes(r);
-    if (ps.length > best.length) best = ps;
+    if (ps.length > ps0.length) { r0 = r; ps0 = ps; }
   }
-  return best;
+  if (!ps0.length) return { start: 0, end: P.length - 1, marks: [] };
+  const last = ps0[ps0.length - 1], lapTime = (P[last].el - P[r0].el) / ps0.length;
+  if (DUR - P[last].el < lapTime / 2) return { start: r0, end: last, marks: ps0.slice(0, -1) };
+  return { start: r0, end: P.length - 1, marks: ps0 };
 }
+let lapStart = 0, lapEnd = 0;
+function applyLaps(o) { lapStart = o.start; lapEnd = o.end; marks = o.marks; }
 function loadLaps() {
-  const saved = localStorage.getItem(LAPS_KEY());
-  marks = saved ? JSON.parse(saved).map(t => nearestByTime(t)).filter(i => i > 0 && i < P.length - 1) : autoLaps();
-  marks = [...new Set(marks)].sort((a, b) => a - b);
+  const auto = autoLaps(), saved = JSON.parse(localStorage.getItem(LAPS_KEY()) || 'null');
+  if (Array.isArray(saved)) applyLaps({ ...auto, marks: saved.map(nearestByTime) });      // старый формат: только маркеры
+  else if (saved) applyLaps({ start: nearestByTime(saved.start), end: nearestByTime(saved.end), marks: saved.marks.map(nearestByTime) });
+  else applyLaps(auto);
+  normalize();
+}
+function normalize() {
+  if (lapStart > lapEnd) [lapStart, lapEnd] = [lapEnd, lapStart];
+  if (lapStart === lapEnd) { lapStart = 0; lapEnd = P.length - 1; }
+  marks = [...new Set(marks)].filter(i => i > lapStart && i < lapEnd).sort((a, b) => a - b);
 }
 function lapsChanged(save = true) {
-  marks = [...new Set(marks)].filter(i => i > 0 && i < P.length - 1).sort((a, b) => a - b);
-  if (save) localStorage.setItem(LAPS_KEY(), JSON.stringify(marks.map(i => P[i].t)));
+  normalize();
+  if (save) localStorage.setItem(LAPS_KEY(), JSON.stringify({ start: P[lapStart].t, end: P[lapEnd].t, marks: marks.map(i => P[i].t) }));
   if (hlLap != null && hlLap > marks.length) hlLap = null;
   highlight(); axis(); laps();
 }
-const lapRange = k => [k ? marks[k - 1] : 0, k < marks.length ? marks[k] : P.length - 1];
+const lapRange = k => { const b = [lapStart, ...marks, lapEnd]; return [b[k], b[k + 1]]; };
 function lapStats(k) {
   const [a, b] = lapRange(k), seg = P.slice(a + 1, b + 1);
   const dist = P[b].d - P[a].d, time = P[b].el - P[a].el;
@@ -356,19 +381,22 @@ function laps() {
   const maxD = Math.max(...st.map(x => x.dist));
   const best = st.reduce((b, x, k) => x.pace != null && x.dist >= 0.8 * maxD && (b < 0 || x.pace < st[b].pace) ? k : b, -1);
   const hasHr = st.some(x => x.hr != null);
+  const seg = (a, b) => { const d = P[b].d - P[a].d, t = P[b].el - P[a].el; return `<td>${km(d)}</td><td>—</td><td>${fmtDur(t)}</td><td></td>`; };
+  if (lapStart > 0) rows.push(`<tr class="muted"><td>до К1</td>${seg(0, lapStart)}${hasHr ? '<td></td><td></td>' : ''}</tr>`);
   st.forEach((x, k) => rows.push(`<tr class="lap${k === hlLap ? ' on' : ''}${k === best && n > 2 ? ' best' : ''}" data-k="${k}">
     <td>К${k + 1}</td><td>${km(x.dist)}</td><td>${x.pace ? fmtDur(x.pace) : '—'}</td><td>${fmtDur(x.time)}</td><td>${x.spd.toFixed(1)}</td>
     ${hasHr ? `<td>${x.hr ?? '—'}</td><td>${x.maxHr ?? '—'}</td>` : ''}</tr>`));
+  if (lapEnd < P.length - 1) rows.push(`<tr class="muted"><td>после End</td>${seg(lapEnd, P.length - 1)}${hasHr ? '<td></td><td></td>' : ''}</tr>`);
   const custom = localStorage.getItem(LAPS_KEY()) != null;
   document.getElementById('laps').innerHTML = `<div class="bar">
       <b style="color:var(--fg)">Круги: ${n}</b>${custom ? '' : '<span>(найдены автоматически)</span>'}
       <button id="addMk">＋ маркер в выбранной точке</button>
       ${custom ? '<button id="resetMk">вернуть авто</button>' : ''}
-      <span>флажок тянуть — сдвинуть, × — удалить; строка — подсветить круг</span></div>
+      <span>флажки К1…End тянуть — сдвинуть, × — удалить; серое — вне кругов; строка — подсветить круг</span></div>
     <table><tr><th>#</th><th>📍 км</th><th>🏃 /км</th><th>⏱</th><th>км/ч</th>${hasHr ? '<th>❤️</th><th>❤️ макс</th>' : ''}</tr>${rows.join('')}</table>`;
   document.getElementById('addMk').onclick = () => { marks.push(sel); lapsChanged(); };
   const rs = document.getElementById('resetMk');
-  if (rs) rs.onclick = () => { localStorage.removeItem(LAPS_KEY()); marks = autoLaps(); hlLap = null; lapsChanged(false); };
+  if (rs) rs.onclick = () => { localStorage.removeItem(LAPS_KEY()); applyLaps(autoLaps()); hlLap = null; lapsChanged(false); };
   document.querySelectorAll('#laps tr.lap').forEach(tr => tr.onclick = () => {
     const k = +tr.dataset.k;
     hlLap = hlLap === k ? null : k; // повторный клик снимает подсветку
