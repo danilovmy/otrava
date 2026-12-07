@@ -62,11 +62,9 @@ GPS и Bluetooth в браузере работают только по HTTPS. �
 
 ## Вариант без сервера: GitHub-репозиторий как хранилище
 
-Приложение OpenTracks-Otrava ([релизы](https://github.com/danilovmy/OpenTracks/releases), [сборка](https://github.com/danilovmy/OpenTracks/blob/otrava-live/BUILD_OTRAVA.md)) умеет коммитить трек в ветку `data` этого репозитория:
-Настройки → Public API → «Otrava GitHub sink»: репозиторий `danilovmy/otrava`, ветка `data`, токен (fine-grained, только этот репо, *Contents: Read and write*), интервал 15 с.
+Приложение OpenTracks-Otrava ([релизы](https://github.com/danilovmy/OpenTracks/releases)) коммитит трек в ваш репозиторий, а GitHub Pages показывает его на карте:
 
-Просмотр: https://danilovmy.github.io/otrava/active_tracks.html — активный трек обновляется без перезагрузки, ниже список завершённых треков со статистикой.
-Все сохранённые пробежки (по 20 на странице, новые сверху): https://danilovmy.github.io/otrava/tracks.html
-Другой репозиторий: `active_tracks.html?repo=owner/name&branch=data`.
+- live: `https://<логин>.github.io/<репо>/active_tracks.html` (пример: https://danilovmy.github.io/otrava/active_tracks.html)
+- все тренировки: `https://<логин>.github.io/<репо>/tracks.html`
 
-Формат данных в ветке `data`: `live/active.json` (какой трек пишется), `live/<id>/<n>.json` (куски точек), `tracks/<id>.json`, `tracks/index.json`.
+**Как настроить у себя (форк, Pages, токен, приложение): [SETUP.md](SETUP.md).**

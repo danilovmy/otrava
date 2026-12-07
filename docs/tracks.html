@@ -47,7 +47,15 @@
 <script>
 // ?repo=owner/name&branch=data — где лежат данные. ?raw=… — локальный тест.
 const qs = new URLSearchParams(location.search);
-const REPO = qs.get('repo') || 'danilovmy/otrava';
+// Репозиторий берётся из адреса GitHub Pages: https://<owner>.github.io/<repo>/… → owner/repo.
+// Так страница работает в любом форке без правок. ?repo=owner/name — явно указать другой.
+function detectRepo() {
+  const m = location.hostname.match(/^([^.]+)\.github\.io$/i);
+  if (!m) return 'danilovmy/otrava'; // локальный просмотр
+  const first = location.pathname.split('/').filter(Boolean)[0];
+  return first && !first.includes('.') ? `${m[1]}/${first}` : `${m[1]}/${m[1]}.github.io`;
+}
+const REPO = qs.get('repo') || detectRepo();
 const BRANCH = qs.get('branch') || 'data';
 const LOCAL = qs.get('raw');
 const PER_PAGE = 20;
