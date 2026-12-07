@@ -1,1 +1,14 @@
-[]
+[
+ {
+  "id": "9b3ca5f5-b4a6-49fb-b627-3ca7b9d8ba22",
+  "name": "2026-12-06T20:25+01",
+  "activity": "unbekannt",
+  "file": "tracks\/9b3ca5f5-b4a6-49fb-b627-3ca7b9d8ba22.json",
+  "start": 1796585124278,
+  "end": 1796588533506,
+  "distance_m": 11439,
+  "duration_s": 3409,
+  "moving_s": 3150,
+  "max_speed_mps": 8.8
+ }
+]
