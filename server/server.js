@@ -61,6 +61,10 @@ function ingest(body) {
   if (!id) throw new Error('session required');
   const device = String(body.device || 'phone').slice(0, 40);
   let s = sessions.get(id);
+  if (s && body.replace) { // sync from the app: full track again, drop what was there
+    try { fs.unlinkSync(path.join(DATA_DIR, id + '.jsonl')); } catch (e) {}
+    sessions.delete(id); s = null;
+  }
   if (!s) {
     s = { id, device, name: String(body.name || '').slice(0, 80), start: null, end: null,
           count: 0, distance: 0, maxHr: 0, sumHr: 0, nHr: 0, steps: 0, lastGps: null, last: null };
@@ -169,6 +173,10 @@ const server = http.createServer(async (req, res) => {
       if (auth !== 'Bearer ' + INGEST_TOKEN) return send(res, 401, { error: 'bad token' });
       const body = JSON.parse(await readBody(req));
       if (body.session === 'test') return send(res, 200, { ok: true, test: true }); // "check connection" button
+      if (body.check) { // sync from the app: is this track already complete here?
+        const c = sessions.get(safeId(body.session));
+        return send(res, 200, { ok: true, exists: !!c, count: c ? c.count : 0, ended: !!(c && c.ended) });
+      }
       const s = ingest(body);
       return send(res, 200, { ok: true, session: s.id, count: s.count });
     }
