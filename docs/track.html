@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Otrava — тренировка</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --fg:#1b1b1b; --muted:#666; --line:#e3e3e3; --accent:#1c7ed6; --hi:#2b8a3e; --lo:#e03131; --hr:#d6336c; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.4 system-ui, sans-serif; color:var(--fg); background:#f6f6f6; }
+  header { padding:10px 16px; background:#fff; border-bottom:1px solid var(--line); display:flex; gap:14px; align-items:baseline; flex-wrap:wrap; }
+  header a { color:var(--accent); text-decoration:none; }
+  header h1 { font-size:17px; margin:0; }
+  .muted { color:var(--muted); }
+  .sum { display:flex; gap:16px; flex-wrap:wrap; font-variant-numeric:tabular-nums; }
+  .sum b { font-size:15px; }
+  #map { height:52vh; min-height:280px; background:#eee; }
+  .panel { background:#fff; border-top:1px solid var(--line); padding:10px 16px 16px; }
+  .row { display:flex; gap:10px; align-items:stretch; }
+  .row .icon { width:26px; font-size:18px; display:flex; align-items:center; justify-content:center; }
+  .chart { flex:1; position:relative; height:110px; cursor:crosshair; touch-action:none; }
+  .chart svg { width:100%; height:100%; display:block; }
+  .chart .none { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--muted); }
+  .thr { width:54px; display:flex; flex-direction:column; align-items:center; font-size:12px; font-variant-numeric:tabular-nums; }
+  .thr input { writing-mode:vertical-lr; direction:rtl; height:86px; width:22px; margin:0; cursor:ns-resize; }
+  .thr.active b { color:var(--accent); }
+  #axis { position:relative; height:46px; margin:0 64px 0 36px; cursor:pointer; touch-action:none; }
+  #axis svg { width:100%; height:100%; display:block; }
+  #info { position:relative; height:30px; margin:0 64px 0 36px; }
+  #info div { position:absolute; transform:translateX(-50%); white-space:nowrap; background:#fff; border:1px solid var(--line);
+              border-radius:6px; padding:3px 8px; font-variant-numeric:tabular-nums; box-shadow:0 1px 3px rgba(0,0,0,.08); }
+  #info span + span { margin-left:10px; }
+  .leaflet-tooltip.pt { font:13px system-ui, sans-serif; font-variant-numeric:tabular-nums; }
+  .legend { font-size:12px; color:var(--muted); margin:2px 0 8px 36px; }
+  .legend i { display:inline-block; width:18px; height:4px; vertical-align:middle; margin:0 4px 0 10px; border-radius:2px; }
+</style>
+</head>
+<body>
+<header>
+  <a href="tracks.html" id="back">← Все пробежки</a>
+  <h1 id="title">Загрузка…</h1>
+  <span class="muted" id="date"></span>
+  <div class="sum" id="sum"></div>
+</header>
+<div id="map"></div>
+<div class="panel">
+  <div class="legend" id="legend"></div>
+  <div class="row">
+    <div class="icon" title="скорость">🏃</div>
+    <div class="chart" id="chSpd"></div>
+    <div class="thr" id="thrSpd"><input type="range" id="slSpd" min="0" max="20" step="0.1" aria-label="порог скорости"><b id="vSpd"></b><span class="muted">км/ч</span></div>
+  </div>
+  <div class="row" style="margin-top:6px">
+    <div class="icon" title="пульс">❤️</div>
+    <div class="chart" id="chHr"></div>
+    <div class="thr" id="thrHr"><input type="range" id="slHr" min="0" max="220" step="1" aria-label="порог пульса"><b id="vHr"></b><span class="muted">уд/мин</span></div>
+  </div>
+  <div id="axis"></div>
+  <div id="info"></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// ?id=<uuid трека>; ?repo=owner/name&branch=data — где данные; ?raw=… — локальный тест.
+const qs = new URLSearchParams(location.search);
+function detectRepo() {
+  const m = location.hostname.match(/^([^.]+)\.github\.io$/i);
+  if (!m) return 'danilovmy/otrava'; // локальный просмотр
+  const first = location.pathname.split('/').filter(Boolean)[0];
+  return first && !first.includes('.') ? `${m[1]}/${first}` : `${m[1]}/${m[1]}.github.io`;
+}
+const REPO = qs.get('repo') || detectRepo();
+const BRANCH = qs.get('branch') || 'data';
+const LOCAL = qs.get('raw');
+const ID = qs.get('id');
+let sha = null;
+{ const q = new URLSearchParams(location.search); q.delete('id'); document.getElementById('back').href = 'tracks.html' + (q.toString() ? '?' + q : ''); }
+
+// raw.githubusercontent.com кеширует по пути, поэтому читаем по SHA последнего коммита ветки.
+async function head() {
+  if (LOCAL) return;
+  const h = { Accept: 'application/vnd.github+json' };
+  const tok = localStorage.getItem('otravaGhToken');
+  if (tok) h.Authorization = 'Bearer ' + tok;
+  const r = await fetch(`https://api.github.com/repos/${REPO}/branches/${BRANCH}`, { headers: h });
+  if (!r.ok) throw new Error('GitHub API: ' + r.status + (r.status === 403 ? ' (лимит запросов, попробуйте позже)' : ''));
+  sha = (await r.json()).commit.sha;
+}
+async function getJson(path) {
+  const url = LOCAL ? `${LOCAL}${path}?t=${Date.now()}` : `https://raw.githubusercontent.com/${REPO}/${sha}/${path}`;
+  const r = await fetch(url);
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`${path}: ${r.status}`);
+  return r.json();
+}
+
+// ---------- форматирование ----------
+const fmtDur = s => { s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
+const km = m => (m / 1000).toFixed(2);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function hav(a, b) {
+  const R = 6371000, r = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+
+// ---------- данные: точки замера с расчётами ----------
+// P[i] = {t, lat, lon, hr, el (с от старта), d (м от старта), v (км/ч от предыдущей точки), avg (км/ч от старта)}
+let P = [], TOTAL = 0, DUR = 0;
+function prepare(points) {
+  const geo = points.filter(p => p.lat != null).sort((a, b) => a.t - b.t);
+  // пульс без координат прикрепляем к ближайшей точке с координатами
+  const hrOnly = points.filter(p => p.lat == null && p.hr > 0);
+  const t0 = geo.length ? geo[0].t : 0;
+  let d = 0;
+  P = geo.map((p, i) => {
+    let v = 0;
+    if (i) {
+      const prev = geo[i - 1], seg = hav(prev, p), dt = (p.t - prev.t) / 1000;
+      if (seg < 500) d += seg;                 // скачки GPS не считаем
+      v = dt > 0 && seg < 500 ? Math.min(seg / dt * 3.6, 60) : 0;
+    }
+    const el = (p.t - t0) / 1000;
+    return { t: p.t, lat: p.lat, lon: p.lon, hr: p.hr > 0 ? p.hr : null, el, d, v, avg: el > 0 ? d / el * 3.6 : 0 };
+  });
+  for (const h of hrOnly) {
+    const k = nearestByTime(h.t);
+    if (k >= 0 && P[k].hr == null) P[k].hr = h.hr;
+  }
+  TOTAL = d; DUR = P.length ? P[P.length - 1].el : 0;
+}
+function nearestByTime(t) {
+  let lo = 0, hi = P.length - 1;
+  if (hi < 0) return -1;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (P[m].t < t) lo = m + 1; else hi = m; }
+  return lo > 0 && Math.abs(P[lo - 1].t - t) < Math.abs(P[lo].t - t) ? lo - 1 : lo;
+}
+
+// ---------- карта (зафиксирована на треке) ----------
+const map = L.map('map', { dragging: false, keyboard: false, boxZoom: false, scrollWheelZoom: true, maxBoundsViscosity: 1 });
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+const hiLine = L.polyline([], { color: '#2b8a3e', weight: 5 }).addTo(map);
+const loLine = L.polyline([], { color: '#e03131', weight: 5 }).addTo(map);
+const cursor = L.circleMarker([0, 0], { radius: 8, color: '#fff', weight: 3, fillColor: '#1c7ed6', fillOpacity: 1 });
+
+// ---------- пороги ----------
+const slSpd = document.getElementById('slSpd'), slHr = document.getElementById('slHr');
+let mode = 'spd', sel = 0;
+const val = (p, m) => m === 'spd' ? p.v : p.hr;
+const thr = m => +(m === 'spd' ? slSpd.value : slHr.value);
+
+function colorMap() {
+  // участок i-1 → i окрашивается по значению в точке i: выше порога — зелёный, ниже — красный
+  const hi = [], lo = [], th = thr(mode);
+  let cur = null, curHi = null;
+  for (let i = 1; i < P.length; i++) {
+    const v = val(P[i], mode);
+    const isHi = v == null ? true : v >= th;
+    if (isHi !== curHi) { cur = [[P[i - 1].lat, P[i - 1].lon]]; (isHi ? hi : lo).push(cur); curHi = isHi; }
+    cur.push([P[i].lat, P[i].lon]);
+  }
+  hiLine.setLatLngs(hi); loLine.setLatLngs(lo);
+  document.getElementById('thrSpd').classList.toggle('active', mode === 'spd');
+  document.getElementById('thrHr').classList.toggle('active', mode === 'hr');
+  const what = mode === 'spd' ? `скорость ${(+slSpd.value).toFixed(1)} км/ч` : `пульс ${slHr.value}`;
+  const share = P.length > 1 ? Math.round(P.slice(1).filter(p => val(p, mode) != null && val(p, mode) < th).length / (P.length - 1) * 100) : 0;
+  document.getElementById('legend').innerHTML =
+    `Карта по порогу «${what}»:<i style="background:#2b8a3e"></i>выше<i style="background:#e03131"></i>ниже (${share}% точек)`;
+}
+
+// ---------- графики: линии от временной оси у каждой точки ----------
+const X = el => DUR ? el / DUR * 1000 : 0; // в координатах viewBox 0..1000
+function bars(box, m, max) {
+  const H = 100, th = thr(m), pts = P.filter(p => val(p, m) != null);
+  if (!pts.length) { box.innerHTML = `<div class="none">${m === 'hr' ? 'Пульс не записан' : 'Нет данных'}</div>`; return; }
+  const w = Math.max(0.6, Math.min(4, 1000 / P.length * 0.7));
+  let hiD = '', loD = '';
+  for (const p of pts) {
+    const y = H - Math.min(val(p, m), max) / max * H;
+    const seg = `M${X(p.el).toFixed(1)},${H}V${y.toFixed(1)}`;
+    if (val(p, m) >= th) hiD += seg; else loD += seg;
+  }
+  const ty = H - Math.min(th, max) / max * H;
+  const cx = X(P[sel].el);
+  box.innerHTML = `<svg viewBox="0 0 1000 ${H}" preserveAspectRatio="none">
+    <path d="${hiD}" stroke="#2b8a3e" stroke-width="${w}" opacity=".85"/>
+    <path d="${loD}" stroke="#e03131" stroke-width="${w}" opacity=".85"/>
+    <line x1="0" x2="1000" y1="${ty}" y2="${ty}" stroke="#1c7ed6" stroke-width="1.5" stroke-dasharray="6 4" vector-effect="non-scaling-stroke"/>
+    <line x1="${cx}" x2="${cx}" y1="0" y2="${H}" stroke="#1b1b1b" stroke-width="1" vector-effect="non-scaling-stroke"/>
+  </svg>`;
+}
+function axis() {
+  // временная линия 0 … конец с точками замера и делениями
+  const box = document.getElementById('axis');
+  const step = [60, 120, 300, 600, 900, 1800, 3600].find(s => DUR / s <= 10) || 7200;
+  let ticks = '';
+  for (let s = 0; s <= DUR; s += step)
+    ticks += `<line x1="${X(s)}" x2="${X(s)}" y1="10" y2="16" stroke="#999" vector-effect="non-scaling-stroke"/>`;
+  const dots = P.map((p, i) => `<circle cx="${X(p.el).toFixed(1)}" cy="10" r="${i === sel ? 5 : 2}" fill="${i === sel ? '#1c7ed6' : '#888'}"/>`).join('');
+  box.innerHTML = `<svg viewBox="0 0 1000 20" preserveAspectRatio="none" style="height:20px;overflow:visible">
+      <line x1="0" x2="1000" y1="10" y2="10" stroke="#bbb" stroke-width="2" vector-effect="non-scaling-stroke"/>${ticks}${dots}</svg>
+    <div style="display:flex;justify-content:space-between" class="muted"><span>0:00</span><span>${fmtDur(DUR / 2)}</span><span>${fmtDur(DUR)}</span></div>`;
+  // кружки при preserveAspectRatio="none" сплющиваются — рисуем их поверх отдельно
+  box.querySelectorAll('circle').forEach(c => c.remove());
+  const layer = document.createElement('div');
+  layer.style.cssText = 'position:absolute;left:0;right:0;top:0;height:20px;pointer-events:none';
+  const dotStep = Math.max(1, Math.ceil(P.length / 400)); // не больше ~400 кружков
+  layer.innerHTML = P.map((p, i) => i === sel || i % dotStep === 0
+    ? `<span style="position:absolute;left:${X(p.el) / 10}%;top:10px;width:${i === sel ? 12 : 5}px;height:${i === sel ? 12 : 5}px;border-radius:50%;transform:translate(-50%,-50%);background:${i === sel ? '#1c7ed6' : '#888'};${i === sel ? 'border:2px solid #fff;box-shadow:0 0 0 1px #1c7ed6' : ''}"></span>` : '').join('');
+  box.appendChild(layer);
+}
+function info() {
+  const p = P[sel];
+  const parts = [
+    `<span>⏱ ${fmtDur(p.el)}</span>`,
+    `<span>📍 ${km(p.d)} <span class="muted">(${km(Math.max(0, TOTAL - p.d))})</span></span>`,
+    p.hr != null ? `<span>❤️ ${p.hr}</span>` : '',
+    `<span>🏃 ${p.avg.toFixed(1)} <span class="muted">/</span> ${p.v.toFixed(1)}</span>`,
+  ].join('');
+  const box = document.getElementById('info');
+  const pct = Math.min(88, Math.max(12, X(p.el) / 10));
+  box.innerHTML = `<div style="left:${pct}%">${parts}</div>`;
+  cursor.setLatLng([p.lat, p.lon]).addTo(map)
+    .bindTooltip(parts, { permanent: true, direction: 'top', offset: [0, -10], className: 'pt' }).openTooltip();
+  if (!map.getBounds().contains(cursor.getLatLng())) map.panTo(cursor.getLatLng());
+}
+
+let maxSpd = 20, maxHr = 200;
+function redraw() {
+  document.getElementById('vSpd').textContent = (+slSpd.value).toFixed(1);
+  document.getElementById('vHr').textContent = slHr.disabled ? '—' : slHr.value;
+  bars(document.getElementById('chSpd'), 'spd', maxSpd);
+  bars(document.getElementById('chHr'), 'hr', maxHr);
+  colorMap();
+}
+function select(i) {
+  sel = Math.max(0, Math.min(P.length - 1, i));
+  axis(); info();
+  bars(document.getElementById('chSpd'), 'spd', maxSpd);
+  bars(document.getElementById('chHr'), 'hr', maxHr);
+}
+
+// клик/перетаскивание по графикам и временной линии выбирает ближайшую точку
+function pick(el) {
+  const go = e => {
+    const r = el.getBoundingClientRect();
+    const f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    select(nearestByTime(P[0].t + f * DUR * 1000));
+  };
+  el.addEventListener('pointerdown', e => { el.setPointerCapture(e.pointerId); go(e); });
+  el.addEventListener('pointermove', e => { if (e.buttons) go(e); });
+}
+['chSpd', 'chHr', 'axis'].forEach(id => pick(document.getElementById(id)));
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowRight') select(sel + 1);
+  if (e.key === 'ArrowLeft') select(sel - 1);
+});
+slSpd.addEventListener('input', () => { mode = 'spd'; redraw(); });
+slHr.addEventListener('input', () => { mode = 'hr'; redraw(); });
+addEventListener('resize', () => axis());
+
+// ---------- загрузка ----------
+(async () => {
+  try {
+    if (!ID) throw new Error('Не указан трек (?id=…)');
+    await head();
+    const tr = await getJson(`tracks/${ID}.json`);
+    if (!tr) throw new Error('Трек не найден');
+    prepare(tr.points || []);
+    if (P.length < 2) throw new Error('В треке нет GPS-точек');
+
+    document.title = 'Otrava — ' + (tr.name || ID.slice(0, 8));
+    document.getElementById('title').textContent = tr.name || ID.slice(0, 8);
+    document.getElementById('date').textContent = tr.start ? new Date(tr.start).toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' }) : '';
+    const dist = tr.distance_m ?? TOTAL, dur = tr.duration_s ?? DUR, mov = tr.moving_s ?? dur;
+    const hrs = P.filter(p => p.hr != null).map(p => p.hr);
+    document.getElementById('sum').innerHTML = [
+      `<span>📍 <b>${km(dist)}</b> км</span>`, `<span>⏱ <b>${fmtDur(dur)}</b></span>`,
+      `<span>🏃 <b>${dist > 50 ? fmtDur(mov / (dist / 1000)) : '—'}</b> /км</span>`,
+      hrs.length ? `<span>❤️ <b>${Math.round(hrs.reduce((a, b) => a + b, 0) / hrs.length)}</b> / ${Math.max(...hrs)}</span>` : '',
+    ].join('');
+
+    // пределы ползунков: скорость 0…(почти максимум, без выбросов GPS), пульс 0…макс
+    const vs = P.map(p => p.v).sort((a, b) => a - b);
+    maxSpd = Math.max(5, Math.ceil(vs[Math.floor(vs.length * 0.99)] || 20));
+    slSpd.max = maxSpd; slSpd.value = (TOTAL / DUR * 3.6).toFixed(1); // старт: средняя скорость
+    if (hrs.length) { maxHr = Math.max(200, Math.max(...hrs) + 10); slHr.max = maxHr; slHr.value = Math.round(hrs.reduce((a, b) => a + b, 0) / hrs.length); }
+    else { slHr.disabled = true; }
+
+    const all = L.latLngBounds(P.map(p => [p.lat, p.lon]));
+    map.fitBounds(all, { padding: [20, 20] });
+    map.setMinZoom(map.getZoom());       // отдалить можно только до всего трека
+    map.setMaxBounds(map.getBounds());   // и не уехать за его пределы
+    L.circleMarker([P[0].lat, P[0].lon], { radius: 6, color: '#fff', weight: 2, fillColor: '#2b8a3e', fillOpacity: 1 }).addTo(map);
+    L.circleMarker([P[P.length - 1].lat, P[P.length - 1].lon], { radius: 6, color: '#fff', weight: 2, fillColor: '#1b1b1b', fillOpacity: 1 }).addTo(map);
+    redraw();
+    select(0);
+  } catch (e) {
+    document.getElementById('title').textContent = 'Ошибка: ' + e.message;
+  }
+})();
+</script>
+</body>
+</html>

@@ -16,6 +16,8 @@
   .run { background:#fff; border:1px solid var(--line); border-radius:8px; display:grid; grid-template-columns:1fr 260px; overflow:hidden; min-height:220px; }
   .run .map { min-height:220px; background:#eee; }
   .run .info { padding:12px; border-left:1px solid var(--line); }
+  .run .more { display:inline-block; margin-top:10px; padding:5px 12px; border:1px solid var(--line); border-radius:6px; color:var(--accent); text-decoration:none; }
+  .run .more:hover { background:#f0f6ff; }
   .run h2 { font-size:15px; margin:0 0 2px; }
   .run .date { color:var(--muted); font-size:12px; margin-bottom:8px; }
   .stats { display:grid; grid-template-columns:1fr 1fr; gap:6px 10px; }
@@ -99,6 +101,9 @@ function hrChart(points) {
   return `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><path d="${d}" fill="none" stroke="#d6336c" stroke-width="1.5"/></svg>`;
 }
 
+// ссылка на детальный просмотр; ?repo/?branch/?raw переносятся дальше
+function detailQs(id) { const q = new URLSearchParams(location.search); q.set('id', id); return q.toString(); }
+
 // ---------- карточка ----------
 function card(t) {
   const el = document.createElement('section');
@@ -111,7 +116,8 @@ function card(t) {
       ${stat('В движении', fmtDur(t.moving_s))}${stat('Темп', fmtPace(t.distance_m, t.moving_s || t.duration_s))}
       ${stat('Ср. пульс', t.avg_hr)}<span class="maxhr"></span>
       ${stat('Набор', t.gain_m != null ? t.gain_m + ' м' : null)}${stat('Макс. скорость', t.max_speed_mps ? (t.max_speed_mps * 3.6).toFixed(1) + ' км/ч' : null)}
-    </div><div class="hr"></div></div>`;
+    </div><div class="hr"></div>
+    <a class="more" href="track.html?${detailQs(t.id)}">Детально →</a></div>`;
   el._track = t;
   observer.observe(el);
   return el;
@@ -129,12 +135,16 @@ async function fill(el) {
     const pts = (tr && tr.points) || [];
     const ll = pts.filter(p => p.lat != null).map(p => [p.lat, p.lon]);
     if (!ll.length) { box.innerHTML = '<p class="muted" style="padding:12px">Нет GPS-точек</p>'; return; }
-    const map = L.map(box, { zoomControl: false, attributionControl: true, scrollWheelZoom: false });
+    // Карта зафиксирована на треке: сдвигать нельзя, отдалять — только до всего трека.
+    const map = L.map(box, { zoomControl: false, attributionControl: true, scrollWheelZoom: false,
+      dragging: false, keyboard: false, boxZoom: false, maxBoundsViscosity: 1 });
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
     const line = L.polyline(ll, { color: '#1c7ed6', weight: 4 }).addTo(map);
     L.circleMarker(ll[0], { radius: 5, color: '#fff', weight: 2, fillColor: '#2b8a3e', fillOpacity: 1 }).addTo(map);
     L.circleMarker(ll[ll.length - 1], { radius: 5, color: '#fff', weight: 2, fillColor: '#d6336c', fillOpacity: 1 }).addTo(map);
     map.fitBounds(line.getBounds(), { padding: [16, 16] });
+    map.setMinZoom(map.getZoom());
+    map.setMaxBounds(map.getBounds());
     const hrs = pts.filter(p => p.hr > 0).map(p => p.hr);
     if (hrs.length) {
       el.querySelector('.maxhr').outerHTML = stat('Макс. пульс', Math.max(...hrs)) +
