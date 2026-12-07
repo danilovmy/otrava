@@ -66,6 +66,7 @@ GPS и Bluetooth в браузере работают только по HTTPS. �
 Настройки → Public API → «Otrava GitHub sink»: репозиторий `danilovmy/otrava`, ветка `data`, токен (fine-grained, только этот репо, *Contents: Read and write*), интервал 15 с.
 
 Просмотр: https://danilovmy.github.io/otrava/active_tracks.html — активный трек обновляется без перезагрузки, ниже список завершённых треков со статистикой.
+Все сохранённые пробежки (по 20 на странице, новые сверху): https://danilovmy.github.io/otrava/tracks.html
 Другой репозиторий: `active_tracks.html?repo=owner/name&branch=data`.
 
 Формат данных в ветке `data`: `live/active.json` (какой трек пишется), `live/<id>/<n>.json` (куски точек), `tracks/<id>.json`, `tracks/index.json`.

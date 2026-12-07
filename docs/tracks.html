@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Otrava — пробежки</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --fg:#1b1b1b; --muted:#666; --line:#e3e3e3; --accent:#1c7ed6; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.4 system-ui, sans-serif; color:var(--fg); background:#f6f6f6; }
+  header { padding:12px 16px; background:#fff; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:baseline; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  header a { color:var(--accent); }
+  main { max-width:1100px; margin:0 auto; padding:12px; display:grid; gap:12px; }
+  .run { background:#fff; border:1px solid var(--line); border-radius:8px; display:grid; grid-template-columns:1fr 260px; overflow:hidden; min-height:220px; }
+  .run .map { min-height:220px; background:#eee; }
+  .run .info { padding:12px; border-left:1px solid var(--line); }
+  .run h2 { font-size:15px; margin:0 0 2px; }
+  .run .date { color:var(--muted); font-size:12px; margin-bottom:8px; }
+  .stats { display:grid; grid-template-columns:1fr 1fr; gap:6px 10px; }
+  .stats div span { display:block; color:var(--muted); font-size:11px; }
+  .stats div b { font-size:16px; font-variant-numeric:tabular-nums; }
+  svg.chart { width:100%; height:50px; margin-top:8px; }
+  nav { display:flex; gap:8px; justify-content:center; align-items:center; padding:8px 0 24px; }
+  nav button { font:inherit; padding:6px 14px; border:1px solid var(--line); border-radius:6px; background:#fff; cursor:pointer; }
+  nav[hidden] { display:none; }
+  nav button:disabled { opacity:.4; cursor:default; }
+  .muted { color:var(--muted); }
+  @media (max-width: 700px) { .run { grid-template-columns:1fr; } .run .info { border-left:0; border-top:1px solid var(--line); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Пробежки</h1>
+  <span class="muted" id="count"></span>
+  <a href="active_tracks.html">Live-трек →</a>
+</header>
+<main id="list"><p class="muted">Загрузка…</p></main>
+<nav id="nav" hidden>
+  <button id="prev">← Новее</button>
+  <span id="pageInfo" class="muted"></span>
+  <button id="next">Старее →</button>
+</nav>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// ?repo=owner/name&branch=data — где лежат данные. ?raw=… — локальный тест.
+const qs = new URLSearchParams(location.search);
+const REPO = qs.get('repo') || 'danilovmy/otrava';
+const BRANCH = qs.get('branch') || 'data';
+const LOCAL = qs.get('raw');
+const PER_PAGE = 20;
+let sha = null, index = [];
+
+// raw.githubusercontent.com кеширует файлы по пути минутами, поэтому читаем по SHA последнего коммита ветки.
+async function head() {
+  if (LOCAL) return;
+  const h = { Accept: 'application/vnd.github+json' };
+  const tok = localStorage.getItem('otravaGhToken');
+  if (tok) h.Authorization = 'Bearer ' + tok;
+  const r = await fetch(`https://api.github.com/repos/${REPO}/branches/${BRANCH}`, { headers: h });
+  if (!r.ok) throw new Error('GitHub API: ' + r.status + (r.status === 403 ? ' (лимит запросов, попробуйте позже)' : ''));
+  sha = (await r.json()).commit.sha;
+}
+async function getJson(path) {
+  const url = LOCAL ? `${LOCAL}${path}?t=${Date.now()}` : `https://raw.githubusercontent.com/${REPO}/${sha}/${path}`;
+  const r = await fetch(url);
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`${path}: ${r.status}`);
+  return r.json();
+}
+
+// ---------- форматирование ----------
+const fmtDur = s => { s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
+const fmtKm = m => ((m || 0) / 1000).toFixed(2) + ' км';
+const fmtPace = (m, s) => m > 50 ? fmtDur(s / (m / 1000)) + ' /км' : '—';
+const fmtDate = t => new Date(t).toLocaleString('ru-RU', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const stat = (k, v) => v == null || v === '' ? '' : `<div><span>${k}</span><b>${v}</b></div>`;
+
+function hrChart(points) {
+  const hr = points.filter(p => p.hr > 0);
+  if (hr.length < 2) return '';
+  const W = 236, H = 50, t0 = hr[0].t, t1 = hr[hr.length - 1].t || t0 + 1;
+  const lo = Math.min(...hr.map(p => p.hr)), hi = Math.max(...hr.map(p => p.hr)) + 1;
+  const step = Math.max(1, Math.floor(hr.length / 200));
+  const d = hr.filter((_, i) => i % step === 0).map((p, i) =>
+    `${i ? 'L' : 'M'}${((p.t - t0) / (t1 - t0) * W).toFixed(1)},${(H - 2 - (p.hr - lo) / (hi - lo) * (H - 4)).toFixed(1)}`).join('');
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><path d="${d}" fill="none" stroke="#d6336c" stroke-width="1.5"/></svg>`;
+}
+
+// ---------- карточка ----------
+function card(t) {
+  const el = document.createElement('section');
+  el.className = 'run';
+  el.innerHTML = `<div class="map"></div><div class="info">
+    <h2>${esc(t.name || t.id.slice(0, 8))}</h2>
+    <div class="date">${t.start ? fmtDate(t.start) : ''}${t.activity && t.activity !== 'unbekannt' ? ' · ' + esc(t.activity) : ''}</div>
+    <div class="stats">
+      ${stat('Дистанция', fmtKm(t.distance_m))}${stat('Время', fmtDur(t.duration_s))}
+      ${stat('В движении', fmtDur(t.moving_s))}${stat('Темп', fmtPace(t.distance_m, t.moving_s || t.duration_s))}
+      ${stat('Ср. пульс', t.avg_hr)}<span class="maxhr"></span>
+      ${stat('Набор', t.gain_m != null ? t.gain_m + ' м' : null)}${stat('Макс. скорость', t.max_speed_mps ? (t.max_speed_mps * 3.6).toFixed(1) + ' км/ч' : null)}
+    </div><div class="hr"></div></div>`;
+  el._track = t;
+  observer.observe(el);
+  return el;
+}
+
+// Карта и точки грузятся, только когда карточка видна на экране.
+const observer = new IntersectionObserver(entries => {
+  for (const e of entries) if (e.isIntersecting) { observer.unobserve(e.target); fill(e.target); }
+}, { rootMargin: '300px' });
+
+async function fill(el) {
+  const t = el._track, box = el.querySelector('.map');
+  try {
+    const tr = await getJson(t.file || `tracks/${t.id}.json`);
+    const pts = (tr && tr.points) || [];
+    const ll = pts.filter(p => p.lat != null).map(p => [p.lat, p.lon]);
+    if (!ll.length) { box.innerHTML = '<p class="muted" style="padding:12px">Нет GPS-точек</p>'; return; }
+    const map = L.map(box, { zoomControl: false, attributionControl: true, scrollWheelZoom: false });
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+    const line = L.polyline(ll, { color: '#1c7ed6', weight: 4 }).addTo(map);
+    L.circleMarker(ll[0], { radius: 5, color: '#fff', weight: 2, fillColor: '#2b8a3e', fillOpacity: 1 }).addTo(map);
+    L.circleMarker(ll[ll.length - 1], { radius: 5, color: '#fff', weight: 2, fillColor: '#d6336c', fillOpacity: 1 }).addTo(map);
+    map.fitBounds(line.getBounds(), { padding: [16, 16] });
+    const hrs = pts.filter(p => p.hr > 0).map(p => p.hr);
+    if (hrs.length) {
+      el.querySelector('.maxhr').outerHTML = stat('Макс. пульс', Math.max(...hrs)) +
+        (t.avg_hr ? '' : stat('Ср. пульс', Math.round(hrs.reduce((a, b) => a + b, 0) / hrs.length)));
+      el.querySelector('.hr').innerHTML = hrChart(pts);
+    }
+  } catch (e) { box.innerHTML = `<p class="muted" style="padding:12px">${esc(e.message)}</p>`; }
+}
+
+// ---------- страницы (#page=N, без перезагрузки) ----------
+function page() { return Math.max(1, parseInt(new URLSearchParams(location.hash.slice(1)).get('page')) || 1); }
+function render() {
+  const pages = Math.max(1, Math.ceil(index.length / PER_PAGE));
+  const p = Math.min(page(), pages);
+  const list = document.getElementById('list');
+  list.innerHTML = '';
+  if (!index.length) list.innerHTML = '<p class="muted">Пока нет сохранённых пробежек.</p>';
+  for (const t of index.slice((p - 1) * PER_PAGE, p * PER_PAGE)) list.appendChild(card(t));
+  document.getElementById('nav').hidden = pages < 2;
+  document.getElementById('pageInfo').textContent = `${p} / ${pages}`;
+  document.getElementById('prev').disabled = p <= 1;
+  document.getElementById('next').disabled = p >= pages;
+  scrollTo(0, 0);
+}
+const go = d => { location.hash = 'page=' + (page() + d); };
+document.getElementById('prev').onclick = () => go(-1);
+document.getElementById('next').onclick = () => go(1);
+addEventListener('hashchange', render);
+
+(async () => {
+  try {
+    await head();
+    index = (await getJson('tracks/index.json')) || [];
+    index.sort((a, b) => (b.start || 0) - (a.start || 0)); // самые новые первыми
+    const km = index.reduce((s, t) => s + (t.distance_m || 0), 0);
+    document.getElementById('count').textContent = `${index.length} · всего ${fmtKm(km)}`;
+    render();
+  } catch (e) {
+    document.getElementById('list').innerHTML = `<p class="muted">Ошибка: ${esc(e.message)}</p>`;
+  }
+})();
+</script>
+</body>
+</html>
