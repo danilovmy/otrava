@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Otrava — live</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  :root { --bg:#111418; --card:#1b2027; --fg:#e8ecf1; --mute:#8a95a3; --acc:#ff5a36; --hr:#ff3b5c; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--fg); display:grid;
+         grid-template-columns: 280px 1fr; height:100vh; }
+  aside { overflow:auto; border-right:1px solid #2a313b; padding:12px; }
+  aside h1 { font-size:18px; margin:0 0 12px; color:var(--acc); }
+  .sess { padding:8px 10px; border-radius:8px; cursor:pointer; margin-bottom:6px; background:var(--card); }
+  .sess.active { outline:2px solid var(--acc); }
+  .sess small { color:var(--mute); display:block; }
+  .live-dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#3c3; margin-right:6px; }
+  main { display:grid; grid-template-rows: auto 1fr 160px; min-height:0; }
+  .stats { display:grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap:8px; padding:12px; }
+  .stat { background:var(--card); border-radius:10px; padding:10px 12px; }
+  .stat b { display:block; font-size:26px; font-variant-numeric: tabular-nums; }
+  .stat span { color:var(--mute); font-size:12px; }
+  #hr b { color:var(--hr); }
+  #map { min-height:0; }
+  canvas { width:100%; height:160px; display:block; background:var(--card); }
+  @media (max-width: 700px) { body { grid-template-columns: 1fr; grid-template-rows: 140px 1fr; } aside { border:0; } }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Otrava</h1>
+  <div id="list"></div>
+</aside>
+<main>
+  <div class="stats">
+    <div class="stat" id="hr"><b>–</b><span>пульс, уд/мин</span></div>
+    <div class="stat" id="avg"><b>–</b><span>ср. / макс. пульс</span></div>
+    <div class="stat" id="dist"><b>–</b><span>дистанция, км</span></div>
+    <div class="stat" id="time"><b>–</b><span>время</span></div>
+    <div class="stat" id="pace"><b>–</b><span>темп, мин/км</span></div>
+    <div class="stat" id="steps"><b>–</b><span>шаги / каденс</span></div>
+    <div class="stat" id="upd"><b>–</b><span>последнее обновление</span></div>
+  </div>
+  <div id="map"></div>
+  <canvas id="chart"></canvas>
+</main>
+<script>
+const key = new URLSearchParams(location.search).get('key') || '';
+const q = key ? '?key=' + encodeURIComponent(key) : '';
+let sessions = [], current = null, samples = [], follow = true;
+
+const map = L.map('map').setView([48.2, 16.37], 12);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+const line = L.polyline([], { color: '#ff5a36', weight: 4 }).addTo(map);
+const marker = L.circleMarker([0, 0], { radius: 8, color: '#fff', fillColor: '#ff5a36', fillOpacity: 1 });
+map.on('dragstart', () => follow = false);
+
+const fmtTime = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); const h = Math.floor(s / 3600);
+  return (h ? h + ':' : '') + String(Math.floor(s / 60) % 60).padStart(h ? 2 : 1, '0') + ':' + String(s % 60).padStart(2, '0'); };
+const set = (id, v) => document.querySelector('#' + id + ' b').textContent = v;
+const isLive = (s) => !s.ended && s.updated && Date.now() - s.updated < 60000;
+
+async function loadList() {
+  sessions = await (await fetch('/api/sessions' + q)).json();
+  renderList();
+  if (!current && sessions.length) open(sessions[0].id);
+}
+function renderList() {
+  document.getElementById('list').innerHTML = sessions.map((s) => `
+    <div class="sess ${current && current.id === s.id ? 'active' : ''}" data-id="${s.id}">
+      ${isLive(s) ? '<span class="live-dot"></span>' : ''}${s.name || s.device}
+      <small>${s.start ? new Date(s.start).toLocaleString() : ''} · ${(s.distance / 1000).toFixed(2)} км</small>
+    </div>`).join('') || '<small style="color:#8a95a3">Пока нет тренировок</small>';
+  document.querySelectorAll('.sess').forEach((el) => el.onclick = () => open(el.dataset.id));
+}
+async function open(id) {
+  const r = await (await fetch('/api/sessions/' + id + q)).json();
+  current = r.session; samples = r.samples; follow = true;
+  renderList(); redraw(true);
+}
+function redraw(fit) {
+  const pts = samples.filter((x) => x.lat !== undefined && (x.acc === undefined || x.acc < 40)).map((x) => [x.lat, x.lon]);
+  line.setLatLngs(pts);
+  if (pts.length) {
+    marker.setLatLng(pts[pts.length - 1]).addTo(map);
+    if (fit && pts.length > 1) map.fitBounds(line.getBounds(), { padding: [30, 30] });
+    else if (follow) map.panTo(pts[pts.length - 1]);
+  }
+  const s = current, last = s.last || {};
+  const fresh = isLive(s);
+  set('hr', fresh && last.hr ? last.hr : (last.hr && !fresh ? '(' + last.hr + ')' : '–'));
+  set('avg', s.avgHr ? s.avgHr + ' / ' + s.maxHr : '–');
+  set('dist', (s.distance / 1000).toFixed(2));
+  const dur = (s.end || 0) - (s.start || 0);
+  set('time', fmtTime(dur));
+  const paceS = s.distance > 50 ? dur / 1000 / (s.distance / 1000) : 0;
+  set('pace', paceS ? Math.floor(paceS / 60) + ':' + String(Math.round(paceS % 60)).padStart(2, '0') : '–');
+  set('steps', (s.steps || 0) + (last.cad ? ' / ' + last.cad : ''));
+  set('upd', s.updated ? new Date(s.updated).toLocaleTimeString() : '–');
+  drawChart();
+}
+function drawChart() {
+  const c = document.getElementById('chart'), ctx = c.getContext('2d');
+  c.width = c.clientWidth * devicePixelRatio; c.height = c.clientHeight * devicePixelRatio;
+  ctx.clearRect(0, 0, c.width, c.height);
+  const hr = samples.filter((x) => x.hr);
+  if (hr.length < 2) return;
+  const t0 = hr[0].t, t1 = hr[hr.length - 1].t;
+  let lo = Math.min(...hr.map((x) => x.hr)) - 5, hi = Math.max(...hr.map((x) => x.hr)) + 5;
+  const X = (t) => (t - t0) / (t1 - t0 || 1) * c.width, Y = (v) => c.height - (v - lo) / (hi - lo) * c.height;
+  ctx.strokeStyle = '#ff3b5c'; ctx.lineWidth = 2 * devicePixelRatio; ctx.beginPath();
+  hr.forEach((x, i) => i ? ctx.lineTo(X(x.t), Y(x.hr)) : ctx.moveTo(X(x.t), Y(x.hr)));
+  ctx.stroke();
+  ctx.fillStyle = '#8a95a3'; ctx.font = 12 * devicePixelRatio + 'px system-ui';
+  ctx.fillText(Math.round(hi) + ' уд/мин', 6, 14 * devicePixelRatio); ctx.fillText(Math.round(lo), 6, c.height - 6);
+}
+
+const es = new EventSource('/api/stream' + q);
+es.onmessage = (e) => {
+  const m = JSON.parse(e.data);
+  if (m.type !== 'update') return;
+  const i = sessions.findIndex((s) => s.id === m.session.id);
+  if (i < 0) { sessions.unshift(m.session); } else sessions[i] = m.session;
+  // auto-switch to a newly started live session
+  if (!current || (current.id !== m.session.id && !isLive(current))) { open(m.session.id); return; }
+  if (current.id === m.session.id) { current = m.session; samples.push(...m.samples); redraw(false); }
+  renderList();
+};
+setInterval(() => { if (current) redraw(false); renderList(); }, 15000);
+window.onresize = drawChart;
+loadList();
+</script>
+</body>
+</html>

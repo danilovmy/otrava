@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111418">
+<title>Otrava</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<style>
+  :root { --bg:#111418; --card:#1b2027; --fg:#e8ecf1; --mute:#8a95a3; --acc:#ff5a36; --hr:#ff3b5c; --ok:#3ccf6e; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; font-family:system-ui, sans-serif; background:var(--bg); color:var(--fg);
+         padding: env(safe-area-inset-top) 10px 90px; user-select:none; }
+  header { display:flex; align-items:center; justify-content:space-between; padding:10px 2px; }
+  header h1 { margin:0; font-size:20px; color:var(--acc); }
+  .pills { display:flex; gap:6px; flex-wrap:wrap; }
+  .pill { font-size:11px; padding:3px 8px; border-radius:10px; background:var(--card); color:var(--mute); }
+  .pill.on { color:#111; background:var(--ok); }
+  .pill.warn { color:#111; background:#f5b83d; }
+  .big { text-align:center; background:var(--card); border-radius:16px; padding:14px 10px; margin-bottom:10px; }
+  .big b { font-size:84px; line-height:1; color:var(--hr); font-variant-numeric:tabular-nums; display:block; }
+  .big.high b { color:#fff; } .big.high { background:var(--hr); }
+  .big.low { background:#2d5fd6; } .big.low b { color:#fff; }
+  .big span { color:var(--mute); font-size:13px; }
+  .big.high span, .big.low span { color:#fff; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px; }
+  .cell { background:var(--card); border-radius:12px; padding:10px 12px; }
+  .cell b { display:block; font-size:30px; font-variant-numeric:tabular-nums; }
+  .cell span { color:var(--mute); font-size:12px; }
+  button { font:inherit; border:0; border-radius:12px; padding:14px; background:var(--card); color:var(--fg); font-size:16px; }
+  button.primary { background:var(--acc); color:#fff; font-weight:600; }
+  button.danger { background:#5a2430; }
+  button:disabled { opacity:.4; }
+  .row { display:flex; gap:8px; margin-bottom:8px; } .row > * { flex:1; }
+  .bar { position:fixed; left:0; right:0; bottom:0; padding:10px 10px calc(10px + env(safe-area-inset-bottom));
+         background:#0b0d10ee; display:flex; gap:8px; } .bar button { flex:1; font-size:18px; }
+  details { background:var(--card); border-radius:12px; padding:10px 12px; margin-bottom:8px; }
+  summary { font-weight:600; cursor:pointer; }
+  label { display:block; margin:10px 0 4px; color:var(--mute); font-size:13px; }
+  input, select { width:100%; font:inherit; padding:10px; border-radius:8px; border:1px solid #333b46; background:#0f1216; color:var(--fg); }
+  .inline { display:flex; gap:8px; align-items:center; } .inline input { flex:1; }
+  .bpm { display:flex; align-items:center; gap:8px; } .bpm b { font-size:28px; min-width:64px; text-align:center; }
+  .bpm button { padding:10px 14px; }
+  .note { font-size:12px; color:var(--mute); margin:6px 0 0; }
+  #log { font-size:11px; color:var(--mute); white-space:pre-wrap; max-height:120px; overflow:auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Otrava</h1>
+  <div class="pills">
+    <span class="pill" id="pHr">пульс</span>
+    <span class="pill" id="pGps">GPS</span>
+    <span class="pill" id="pNet">сервер</span>
+  </div>
+</header>
+
+<div class="big" id="hrBox"><b id="hr">--</b><span id="hrSub">пульс, уд/мин</span></div>
+
+<div class="grid">
+  <div class="cell"><b id="time">0:00</b><span>время</span></div>
+  <div class="cell"><b id="dist">0.00</b><span>км</span></div>
+  <div class="cell"><b id="pace">–</b><span>темп, мин/км</span></div>
+  <div class="cell"><b id="speed">–</b><span>скорость, км/ч</span></div>
+  <div class="cell"><b id="steps">0</b><span>шаги</span></div>
+  <div class="cell"><b id="cad">–</b><span>каденс, шаг/мин</span></div>
+</div>
+
+<div class="row">
+  <button id="btnHr">❤ Подключить пульсометр</button>
+</div>
+
+<details open>
+  <summary>Темп и музыка</summary>
+  <div class="bpm" style="margin-top:10px">
+    <button id="bpmDown">−5</button><b id="bpmVal">170</b><button id="bpmUp">+5</button>
+    <button id="btnMetro" style="flex:1">▶ Метроном</button>
+  </div>
+  <label>Звук метронома</label>
+  <select id="metroSound"><option value="click">клик</option><option value="beep">бип</option><option value="wood">дерево</option></select>
+  <label>Музыка (файлы с телефона)</label>
+  <input type="file" id="musicFiles" accept="audio/*" multiple>
+  <label>Темп песен (BPM), если знаешь — тогда скорость подгонится под темп</label>
+  <div class="inline"><input type="number" id="songBpm" placeholder="напр. 128" min="40" max="220">
+    <button id="btnMusic">▶ Музыка</button><button id="btnNext">⏭</button></div>
+  <p class="note" id="musicInfo">Музыка не выбрана</p>
+</details>
+
+<details>
+  <summary>Пульсовые зоны и предупреждения</summary>
+  <label>Верхний предел, уд/мин</label><input type="number" id="hrMax" value="165">
+  <label>Нижний предел, уд/мин (0 — выключено)</label><input type="number" id="hrMin" value="0">
+  <label>Как предупреждать</label>
+  <select id="alertMode">
+    <option value="voice">голос + вибрация + сигнал</option>
+    <option value="beep">вибрация + сигнал</option>
+    <option value="vibrate">только вибрация</option>
+  </select>
+  <label>Голосом объявлять каждый километр</label>
+  <select id="announceKm"><option value="1">да</option><option value="0">нет</option></select>
+  <div class="row" style="margin-top:10px"><button id="btnTestAlert">Проверить сигнал</button></div>
+</details>
+
+<details>
+  <summary>Сервер</summary>
+  <label>Адрес сервера (пусто — тот же, откуда открыто приложение)</label>
+  <input type="url" id="srvUrl" placeholder="https://example.com">
+  <label>Токен (INGEST_TOKEN на сервере)</label><input type="password" id="srvToken">
+  <label>Название тренировки / имя</label><input type="text" id="athlete" placeholder="Пробежка">
+  <label>Отправлять на сервер</label>
+  <select id="upload"><option value="1">да, live</option><option value="0">нет, только на телефоне</option></select>
+  <div class="row" style="margin-top:10px"><button id="btnTestSrv">Проверить связь</button></div>
+  <p class="note" id="queueInfo"></p>
+</details>
+
+<details>
+  <summary>Журнал</summary>
+  <div id="log"></div>
+</details>
+
+<div class="bar">
+  <button class="primary" id="btnStart">▶ Старт</button>
+  <button class="danger" id="btnStop" disabled>■ Стоп</button>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

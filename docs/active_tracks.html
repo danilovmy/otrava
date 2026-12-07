@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Otrava — треки</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --bg:#fff; --fg:#1b1b1b; --muted:#666; --line:#e3e3e3; --accent:#d6336c; --live:#2b8a3e; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.4 system-ui, sans-serif; color:var(--fg); background:var(--bg); display:flex; height:100vh; }
+  #side { width:340px; max-width:45vw; overflow:auto; border-right:1px solid var(--line); padding:12px; }
+  #map { flex:1; }
+  h1 { font-size:18px; margin:0 0 8px; }
+  h2 { font-size:14px; margin:16px 0 6px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .card { border:1px solid var(--line); border-radius:8px; padding:10px; }
+  .status { font-weight:600; }
+  .status.live::before { content:"● "; color:var(--live); }
+  .status.stale::before { content:"● "; color:#e67700; }
+  .stats { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; margin-top:8px; }
+  .stats div span { display:block; color:var(--muted); font-size:12px; }
+  .stats div b { font-size:18px; font-variant-numeric:tabular-nums; }
+  ul { list-style:none; padding:0; margin:0; }
+  li { padding:8px; border-bottom:1px solid var(--line); cursor:pointer; }
+  li:hover, li.sel { background:#f5f5f5; }
+  li small { color:var(--muted); display:block; }
+  button { font:inherit; padding:4px 10px; border:1px solid var(--line); border-radius:6px; background:#fafafa; cursor:pointer; }
+  svg.chart { width:100%; height:90px; margin-top:8px; }
+  .muted { color:var(--muted); }
+  @media (max-width: 700px) { body { flex-direction:column-reverse; } #side { width:auto; max-width:none; height:45vh; border-right:0; border-top:1px solid var(--line); } }
+</style>
+</head>
+<body>
+<div id="side">
+  <h1>Otrava</h1>
+  <div class="card" id="live">
+    <div class="status" id="liveStatus">Загрузка…</div>
+    <div class="muted" id="liveName"></div>
+    <div class="stats" id="liveStats"></div>
+    <svg class="chart" id="liveChart"></svg>
+    <label><input type="checkbox" id="follow" checked> следовать за точкой</label>
+    <button id="showLive" style="float:right">Live</button>
+  </div>
+  <h2>Завершённые треки</h2>
+  <div class="card" id="detail" hidden>
+    <div class="status" id="detName"></div>
+    <div class="stats" id="detStats"></div>
+    <svg class="chart" id="detChart"></svg>
+  </div>
+  <ul id="list"><li class="muted">Загрузка…</li></ul>
+  <p class="muted" style="font-size:12px">Данные: <span id="src"></span></p>
+</div>
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// ?repo=owner/name&branch=data — где лежат данные (по умолчанию danilovmy/otrava, ветка data).
+const qs = new URLSearchParams(location.search);
+const REPO = qs.get('repo') || 'danilovmy/otrava';
+const BRANCH = qs.get('branch') || 'data';
+const RAW = qs.get('raw') || `https://raw.githubusercontent.com/${REPO}/${BRANCH}/`; // ?raw= — для локального теста
+document.getElementById('src').textContent = `${REPO} @ ${BRANCH}`;
+
+// raw.githubusercontent.com кеширует файлы ~5 мин; уникальный ?t= обходит кеш CDN.
+async function getJson(path, fresh = true) {
+  const r = await fetch(RAW + path + (fresh ? `?t=${Date.now()}` : ''), { cache: 'no-store' });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`${path}: ${r.status}`);
+  return r.json();
+}
+
+// ---------- карта ----------
+const map = L.map('map').setView([48.2, 16.37], 12);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '© OpenStreetMap'
+}).addTo(map);
+const liveLine = L.polyline([], { color: '#d6336c', weight: 4 }).addTo(map);
+const liveDot = L.circleMarker([0, 0], { radius: 7, color: '#fff', weight: 2, fillColor: '#d6336c', fillOpacity: 1 });
+const histLine = L.polyline([], { color: '#1c7ed6', weight: 4 });
+
+// ---------- расчёты ----------
+function hav(a, b) {
+  const R = 6371000, r = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+function calc(points) {
+  const geo = points.filter(p => p.lat != null);
+  let dist = 0, gain = 0;
+  for (let i = 1; i < geo.length; i++) {
+    const d = hav(geo[i - 1], geo[i]);
+    if (d < 500) dist += d; // скачки GPS и разрывы сегментов не считаем
+    if (geo[i].alt != null && geo[i - 1].alt != null && geo[i].alt > geo[i - 1].alt) gain += geo[i].alt - geo[i - 1].alt;
+  }
+  const hrs = points.filter(p => p.hr > 0).map(p => p.hr);
+  const t0 = points.length ? points[0].t : 0, t1 = points.length ? points[points.length - 1].t : 0;
+  return {
+    dist, gain, dur: (t1 - t0) / 1000,
+    avgHr: hrs.length ? Math.round(hrs.reduce((a, b) => a + b, 0) / hrs.length) : null,
+    maxHr: hrs.length ? Math.max(...hrs) : null,
+    lastHr: [...points].reverse().find(p => p.hr > 0)?.hr ?? null,
+    lastSpd: [...points].reverse().find(p => p.spd != null)?.spd ?? null,
+    last: points[points.length - 1], geo
+  };
+}
+const fmtDur = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
+const fmtKm = m => (m / 1000).toFixed(2) + ' км';
+const fmtPace = (m, s) => m > 50 ? fmtDur(s / (m / 1000)) + ' /км' : '—';
+const fmtDate = t => new Date(t).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' });
+const ago = t => { const s = (Date.now() - t) / 1000; return s < 90 ? Math.round(s) + ' с назад' : s < 5400 ? Math.round(s / 60) + ' мин назад' : fmtDate(t); };
+
+function statsHtml(items) {
+  return items.filter(([, v]) => v != null && v !== '').map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
+}
+function chart(svg, points) {
+  const hr = points.filter(p => p.hr > 0);
+  if (hr.length < 2) { svg.innerHTML = ''; return; }
+  const W = svg.clientWidth || 300, H = 90, t0 = hr[0].t, t1 = hr[hr.length - 1].t || t0 + 1;
+  const lo = Math.min(...hr.map(p => p.hr)) - 5, hi = Math.max(...hr.map(p => p.hr)) + 5;
+  const step = Math.max(1, Math.floor(hr.length / 600));
+  const d = hr.filter((_, i) => i % step === 0).map((p, i) => `${i ? 'L' : 'M'}${((p.t - t0) / (t1 - t0) * W).toFixed(1)},${(H - (p.hr - lo) / (hi - lo) * H).toFixed(1)}`).join('');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.innerHTML = `<path d="${d}" fill="none" stroke="#d6336c" stroke-width="1.5"/>
+    <text x="2" y="12" font-size="11" fill="#666">${hi - 5} уд/мин</text><text x="2" y="${H - 3}" font-size="11" fill="#666">${lo + 5}</text>`;
+}
+
+// ---------- live ----------
+const live = { id: null, info: null, next: 0, points: [], seen: new Set(), lastChunkAt: 0 };
+let viewingHistory = false;
+
+async function loadChunk(n) {
+  const c = await getJson(`live/${live.id}/${n}.json`);
+  if (!c) return false;
+  for (const p of c.points || []) if (!live.seen.has(p.t)) { live.seen.add(p.t); live.points.push(p); }
+  return true;
+}
+
+async function pollActive() {
+  try {
+    const a = await getJson('live/active.json');
+    if (!a) { live.info = null; renderLive(); return; }
+    if (a.id !== live.id) { // новый трек — начать заново
+      Object.assign(live, { id: a.id, next: 0, points: [], seen: new Set() });
+      // Догрузить уже записанные куски пачками по 10.
+      for (;;) {
+        const ok = await Promise.all([...Array(10)].map((_, i) => loadChunk(live.next + i)));
+        const firstMiss = ok.indexOf(false);
+        if (firstMiss === -1) { live.next += 10; continue; }
+        live.next += firstMiss; break;
+      }
+      live.points.sort((x, y) => x.t - y.t);
+    } else {
+      while (await loadChunk(live.next)) live.next++; // последний кусок перед завершением
+      live.points.sort((x, y) => x.t - y.t);
+    }
+    live.info = a;
+    renderLive(true);
+  } catch (e) { console.warn(e); }
+}
+
+async function pollChunks() {
+  if (!live.id || live.info?.status !== 'recording') return;
+  try {
+    let got = false;
+    while (await loadChunk(live.next)) { live.next++; got = true; }
+    if (got) { live.points.sort((x, y) => x.t - y.t); renderLive(); }
+  } catch (e) { console.warn(e); }
+}
+
+function renderLive(fit) {
+  const st = document.getElementById('liveStatus');
+  const a = live.info;
+  if (!a) { st.className = 'status'; st.textContent = 'Нет активного трека'; return; }
+  const c = calc(live.points);
+  const lastT = c.last ? c.last.t : a.start || a.updated;
+  const staleAfter = ((a.interval || 15) * 3 + 60) * 1000;
+  if (a.status === 'recording') {
+    const fresh = Date.now() - lastT < staleAfter;
+    st.className = 'status ' + (fresh ? 'live' : 'stale');
+    st.textContent = fresh ? 'Идёт запись' : 'Запись идёт, но нет данных ' + ago(lastT);
+  } else {
+    st.className = 'status';
+    st.textContent = 'Последний трек завершён';
+  }
+  document.getElementById('liveName').textContent = (a.name || a.id) + (c.last ? ' · обновлено ' + ago(lastT) : '');
+  document.getElementById('liveStats').innerHTML = statsHtml([
+    ['Дистанция', fmtKm(c.dist)], ['Время', fmtDur(c.dur)],
+    ['Пульс', c.lastHr], ['Ср. пульс', c.avgHr],
+    ['Темп', fmtPace(c.dist, c.dur)], ['Скорость', c.lastSpd != null ? (c.lastSpd * 3.6).toFixed(1) + ' км/ч' : null],
+  ]);
+  chart(document.getElementById('liveChart'), live.points);
+  if (viewingHistory) return;
+  const ll = c.geo.map(p => [p.lat, p.lon]);
+  liveLine.setLatLngs(ll);
+  if (ll.length) {
+    liveDot.setLatLng(ll[ll.length - 1]).addTo(map);
+    if (document.getElementById('follow').checked) map.panTo(ll[ll.length - 1]);
+    if (fit && ll.length > 1) map.fitBounds(liveLine.getBounds(), { padding: [30, 30] });
+  }
+}
+
+document.getElementById('showLive').onclick = () => {
+  viewingHistory = false; histLine.remove(); liveLine.addTo(map);
+  document.querySelectorAll('li.sel').forEach(x => x.classList.remove('sel'));
+  document.getElementById('detail').hidden = true;
+  renderLive(true);
+};
+
+// ---------- завершённые ----------
+async function loadIndex() {
+  const ul = document.getElementById('list');
+  try {
+    const idx = await getJson('tracks/index.json');
+    if (!idx || !idx.length) { ul.innerHTML = '<li class="muted">Пока нет</li>'; return; }
+    ul.innerHTML = '';
+    for (const t of idx) {
+      const li = document.createElement('li');
+      li.innerHTML = `<b>${t.name || t.id.slice(0, 8)}</b><small>${t.start ? fmtDate(t.start) : ''} · ${fmtKm(t.distance_m || 0)} · ${fmtDur(t.duration_s || 0)}${t.avg_hr ? ' · ♥ ' + t.avg_hr : ''}</small>`;
+      li.onclick = () => openTrack(t, li);
+      ul.appendChild(li);
+    }
+  } catch (e) { ul.innerHTML = `<li class="muted">Ошибка: ${e.message}</li>`; }
+}
+
+async function openTrack(t, li) {
+  document.querySelectorAll('li.sel').forEach(x => x.classList.remove('sel'));
+  li.classList.add('sel');
+  const tr = await getJson(t.file || `tracks/${t.id}.json`, false); // завершённые файлы не меняются
+  if (!tr) return;
+  const c = calc(tr.points || []);
+  viewingHistory = true; liveLine.remove(); liveDot.remove();
+  histLine.setLatLngs(c.geo.map(p => [p.lat, p.lon])).addTo(map);
+  if (c.geo.length > 1) map.fitBounds(histLine.getBounds(), { padding: [30, 30] });
+  const dist = tr.distance_m ?? c.dist, dur = tr.duration_s ?? c.dur, mov = tr.moving_s ?? dur;
+  document.getElementById('detail').hidden = false;
+  document.getElementById('detName').textContent = `${tr.name || tr.id} · ${tr.start ? fmtDate(tr.start) : ''}`;
+  document.getElementById('detStats').innerHTML = statsHtml([
+    ['Дистанция', fmtKm(dist)], ['Время', fmtDur(dur)],
+    ['В движении', fmtDur(mov)], ['Темп', fmtPace(dist, mov)],
+    ['Ср. пульс', tr.avg_hr ?? c.avgHr], ['Макс. пульс', c.maxHr],
+    ['Набор высоты', (tr.gain_m ?? Math.round(c.gain)) + ' м'], ['Макс. скорость', tr.max_speed_mps ? (tr.max_speed_mps * 3.6).toFixed(1) + ' км/ч' : null],
+  ]);
+  chart(document.getElementById('detChart'), tr.points || []);
+}
+
+// ---------- циклы опроса (без перезагрузки страницы) ----------
+pollActive();
+loadIndex();
+setInterval(pollChunks, 5000);     // новый кусок трека
+setInterval(pollActive, 30000);    // смена/завершение трека
+setInterval(loadIndex, 120000);    // список завершённых
+setInterval(() => live.info && renderLive(), 10000); // «N с назад»
+</script>
+</body>
+</html>
