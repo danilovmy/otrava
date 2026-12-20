@@ -2,8 +2,9 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<script src="i18n.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Otrava — пробежки</title>
+<title data-t="Otrava — runs">Otrava — runs</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
   :root { --fg:#1b1b1b; --muted:#666; --line:#e3e3e3; --accent:#1c7ed6; }
@@ -34,19 +35,21 @@
 </head>
 <body>
 <header>
-  <h1>Пробежки</h1>
+  <h1 data-t="Runs">Runs</h1>
   <span class="muted" id="count"></span>
-  <a href="active_tracks.html">Live-трек →</a>
+  <a href="active_tracks.html" data-t="Live track →">Live track →</a>
 </header>
-<main id="list"><p class="muted">Загрузка…</p></main>
+<main id="list"><p class="muted" data-t="Loading…">Loading…</p></main>
 <nav id="nav" hidden>
-  <button id="prev">← Новее</button>
+  <button id="prev" data-t="← Newer">← Newer</button>
   <span id="pageInfo" class="muted"></span>
-  <button id="next">Старее →</button>
+  <button id="next" data-t="Older →">Older →</button>
 </nav>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
+i18nApply();
+const T = t; // translation (t is often a local variable here)
 // ?repo=owner/name&branch=data — где лежат данные. ?raw=… — локальный тест.
 const qs = new URLSearchParams(location.search);
 // Репозиторий берётся из адреса GitHub Pages: https://<owner>.github.io/<repo>/… → owner/repo.
@@ -70,7 +73,7 @@ async function head() {
   const tok = localStorage.getItem('otravaGhToken');
   if (tok) h.Authorization = 'Bearer ' + tok;
   const r = await fetch(`https://api.github.com/repos/${REPO}/branches/${BRANCH}`, { headers: h });
-  if (!r.ok) throw new Error('GitHub API: ' + r.status + (r.status === 403 ? ' (лимит запросов, попробуйте позже)' : ''));
+  if (!r.ok) throw new Error('GitHub API: ' + r.status + (r.status === 403 ? T(' (rate limit, try again later)') : ''));
   sha = (await r.json()).commit.sha;
 }
 async function getJson(path) {
@@ -84,9 +87,9 @@ async function getJson(path) {
 // ---------- форматирование ----------
 const fmtDur = s => { s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
   return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
-const fmtKm = m => ((m || 0) / 1000).toFixed(2) + ' км';
-const fmtPace = (m, s) => m > 50 ? fmtDur(s / (m / 1000)) + ' /км' : '—';
-const fmtDate = t => new Date(t).toLocaleString('ru-RU', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const fmtKm = m => ((m || 0) / 1000).toFixed(2) + ' ' + T('km');
+const fmtPace = (m, s) => m > 50 ? fmtDur(s / (m / 1000)) + ' ' + T('/km') : '—';
+const fmtDate = t => new Date(t).toLocaleString(LOCALE, { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const stat = (k, v) => v == null || v === '' ? '' : `<div><span>${k}</span><b>${v}</b></div>`;
 
@@ -112,12 +115,12 @@ function card(t) {
     <h2>${esc(t.name || t.id.slice(0, 8))}</h2>
     <div class="date">${t.start ? fmtDate(t.start) : ''}${t.activity && t.activity !== 'unbekannt' ? ' · ' + esc(t.activity) : ''}</div>
     <div class="stats">
-      ${stat('Дистанция', fmtKm(t.distance_m))}${stat('Время', fmtDur(t.duration_s))}
-      ${stat('В движении', fmtDur(t.moving_s))}${stat('Темп', fmtPace(t.distance_m, t.moving_s || t.duration_s))}
-      ${stat('Ср. пульс', t.avg_hr)}<span class="maxhr"></span>
-      ${stat('Набор', t.gain_m != null ? t.gain_m + ' м' : null)}${stat('Макс. скорость', t.max_speed_mps ? (t.max_speed_mps * 3.6).toFixed(1) + ' км/ч' : null)}
+      ${stat(T('Distance'), fmtKm(t.distance_m))}${stat(T('Time'), fmtDur(t.duration_s))}
+      ${stat(T('Moving time'), fmtDur(t.moving_s))}${stat(T('Pace'), fmtPace(t.distance_m, t.moving_s || t.duration_s))}
+      ${stat(T('Avg HR'), t.avg_hr)}<span class="maxhr"></span>
+      ${stat(T('Gain'), t.gain_m != null ? t.gain_m + ' ' + T('m') : null)}${stat(T('Max speed'), t.max_speed_mps ? (t.max_speed_mps * 3.6).toFixed(1) + ' ' + T('km/h') : null)}
     </div><div class="hr"></div>
-    <a class="more" href="track.html?${detailQs(t.id)}">Детально →</a></div>`;
+    <a class="more" href="track.html?${detailQs(t.id)}">${T('Details →')}</a></div>`;
   el._track = t;
   observer.observe(el);
   return el;
@@ -134,7 +137,7 @@ async function fill(el) {
     const tr = await getJson(t.file || `tracks/${t.id}.json`);
     const pts = (tr && tr.points) || [];
     const ll = pts.filter(p => p.lat != null).map(p => [p.lat, p.lon]);
-    if (!ll.length) { box.innerHTML = '<p class="muted" style="padding:12px">Нет GPS-точек</p>'; return; }
+    if (!ll.length) { box.innerHTML = `<p class="muted" style="padding:12px">${T('No GPS points')}</p>`; return; }
     // Карта зафиксирована на треке: сдвигать нельзя, отдалять — только до всего трека.
     const map = L.map(box, { zoomControl: false, attributionControl: true, scrollWheelZoom: false,
       dragging: false, keyboard: false, boxZoom: false, maxBoundsViscosity: 1 });
@@ -147,8 +150,8 @@ async function fill(el) {
     map.setMaxBounds(map.getBounds());
     const hrs = pts.filter(p => p.hr > 0).map(p => p.hr);
     if (hrs.length) {
-      el.querySelector('.maxhr').outerHTML = stat('Макс. пульс', Math.max(...hrs)) +
-        (t.avg_hr ? '' : stat('Ср. пульс', Math.round(hrs.reduce((a, b) => a + b, 0) / hrs.length)));
+      el.querySelector('.maxhr').outerHTML = stat(T('Max HR'), Math.max(...hrs)) +
+        (t.avg_hr ? '' : stat(T('Avg HR'), Math.round(hrs.reduce((a, b) => a + b, 0) / hrs.length)));
       el.querySelector('.hr').innerHTML = hrChart(pts);
     }
   } catch (e) { box.innerHTML = `<p class="muted" style="padding:12px">${esc(e.message)}</p>`; }
@@ -161,7 +164,7 @@ function render() {
   const p = Math.min(page(), pages);
   const list = document.getElementById('list');
   list.innerHTML = '';
-  if (!index.length) list.innerHTML = '<p class="muted">Пока нет сохранённых пробежек.</p>';
+  if (!index.length) list.innerHTML = `<p class="muted">${T('No saved runs yet.')}</p>`;
   for (const t of index.slice((p - 1) * PER_PAGE, p * PER_PAGE)) list.appendChild(card(t));
   document.getElementById('nav').hidden = pages < 2;
   document.getElementById('pageInfo').textContent = `${p} / ${pages}`;
@@ -180,10 +183,10 @@ addEventListener('hashchange', render);
     index = (await getJson('tracks/index.json')) || [];
     index.sort((a, b) => (b.start || 0) - (a.start || 0)); // самые новые первыми
     const km = index.reduce((s, t) => s + (t.distance_m || 0), 0);
-    document.getElementById('count').textContent = `${index.length} · всего ${fmtKm(km)}`;
+    document.getElementById('count').textContent = `${index.length} · ${T('total')} ${fmtKm(km)}`;
     render();
   } catch (e) {
-    document.getElementById('list').innerHTML = `<p class="muted">Ошибка: ${esc(e.message)}</p>`;
+    document.getElementById('list').innerHTML = `<p class="muted">${T('Error: ')}${esc(e.message)}</p>`;
   }
 })();
 </script>

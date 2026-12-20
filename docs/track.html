@@ -2,8 +2,9 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<script src="i18n.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Otrava — тренировка</title>
+<title data-t="Otrava — workout">Otrava — workout</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
   :root { --fg:#1b1b1b; --muted:#666; --line:#e3e3e3; --accent:#1c7ed6; --hi:#2b8a3e; --lo:#e03131; --hr:#d6336c; }
@@ -57,8 +58,8 @@
 </head>
 <body>
 <header>
-  <a href="tracks.html" id="back">← Все пробежки</a>
-  <h1 id="title">Загрузка…</h1>
+  <a href="tracks.html" id="back" data-t="← All runs">← All runs</a>
+  <h1 id="title" data-t="Loading…">Loading…</h1>
   <span class="muted" id="date"></span>
   <div class="sum" id="sum"></div>
 </header>
@@ -66,14 +67,14 @@
 <div class="panel">
   <div class="legend" id="legend"></div>
   <div class="row">
-    <div class="icon" title="скорость">🏃</div>
+    <div class="icon" title="speed" data-t-title="speed">🏃</div>
     <div class="chart" id="chSpd"></div>
-    <div class="thr" id="thrSpd"><input type="range" id="slSpd" min="0" max="20" step="0.1" aria-label="порог скорости"><b id="vSpd"></b><span class="muted">км/ч</span></div>
+    <div class="thr" id="thrSpd"><input type="range" id="slSpd" min="0" max="20" step="0.1" aria-label="speed threshold" data-t-aria="speed threshold"><b id="vSpd"></b><span class="muted" data-t="km/h">km/h</span></div>
   </div>
   <div class="row" style="margin-top:6px">
-    <div class="icon" title="пульс">❤️</div>
+    <div class="icon" title="heart rate" data-t-title="heart rate">❤️</div>
     <div class="chart" id="chHr"></div>
-    <div class="thr" id="thrHr"><input type="range" id="slHr" min="0" max="220" step="1" aria-label="порог пульса"><b id="vHr"></b><span class="muted">уд/мин</span></div>
+    <div class="thr" id="thrHr"><input type="range" id="slHr" min="0" max="220" step="1" aria-label="heart rate threshold" data-t-aria="heart rate threshold"><b id="vHr"></b><span class="muted" data-t="bpm">bpm</span></div>
   </div>
   <div id="axis"></div>
   <div id="info"></div>
@@ -82,6 +83,8 @@
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
+i18nApply();
+const T = t; // translation (t is often a local variable here)
 // ?id=<uuid трека>; ?repo=owner/name&branch=data — где данные; ?raw=… — локальный тест.
 const qs = new URLSearchParams(location.search);
 function detectRepo() {
@@ -104,7 +107,7 @@ async function head() {
   const tok = localStorage.getItem('otravaGhToken');
   if (tok) h.Authorization = 'Bearer ' + tok;
   const r = await fetch(`https://api.github.com/repos/${REPO}/branches/${BRANCH}`, { headers: h });
-  if (!r.ok) throw new Error('GitHub API: ' + r.status + (r.status === 403 ? ' (лимит запросов, попробуйте позже)' : ''));
+  if (!r.ok) throw new Error('GitHub API: ' + r.status + (r.status === 403 ? T(' (rate limit, try again later)') : ''));
   sha = (await r.json()).commit.sha;
 }
 async function getJson(path) {
@@ -186,17 +189,17 @@ function colorMap() {
   hiLine.setLatLngs(hi); loLine.setLatLngs(lo);
   document.getElementById('thrSpd').classList.toggle('active', mode === 'spd');
   document.getElementById('thrHr').classList.toggle('active', mode === 'hr');
-  const what = mode === 'spd' ? `скорость ${(+slSpd.value).toFixed(1)} км/ч` : `пульс ${slHr.value}`;
+  const what = mode === 'spd' ? `${T('speed')} ${(+slSpd.value).toFixed(1)} ${T('km/h')}` : `${T('heart rate')} ${slHr.value}`;
   const share = P.length > 1 ? Math.round(P.slice(1).filter(p => val(p, mode) != null && val(p, mode) < th).length / (P.length - 1) * 100) : 0;
   document.getElementById('legend').innerHTML =
-    `Карта по порогу «${what}»:<i style="background:#2b8a3e"></i>выше<i style="background:#e03131"></i>ниже (${share}% точек)`;
+    `${T('Map by threshold')} “${what}”:<i style="background:#2b8a3e"></i>${T('above')}<i style="background:#e03131"></i>${T('below')} (${share}% ${T('of points')})`;
 }
 
 // ---------- графики: линии от временной оси у каждой точки ----------
 const X = el => DUR ? el / DUR * 1000 : 0; // в координатах viewBox 0..1000
 function bars(box, m, max) {
   const H = 100, th = thr(m), pts = P.filter(p => val(p, m) != null);
-  if (!pts.length) { box.innerHTML = `<div class="none">${m === 'hr' ? 'Пульс не записан' : 'Нет данных'}</div>`; return; }
+  if (!pts.length) { box.innerHTML = `<div class="none">${m === 'hr' ? T('No heart rate recorded') : T('No data')}</div>`; return; }
   const w = Math.max(0.6, Math.min(4, 1000 / P.length * 0.7));
   let hiD = '', loD = '';
   for (const p of pts) {
@@ -246,13 +249,13 @@ function axis() {
     g.style.left = X(P[a].el) / 10 + '%'; g.style.width = (X(P[b].el) - X(P[a].el)) / 10 + '%';
     box.appendChild(g);
   }
-  const flags = [{ i: lapStart, label: 'К1', set: i => { lapStart = i; } },
-    ...marks.map((m, k) => ({ i: m, label: 'К' + (k + 2), del: () => marks.splice(k, 1), set: i => { marks[k] = i; } })),
+  const flags = [{ i: lapStart, label: T('L') + '1', set: i => { lapStart = i; } },
+    ...marks.map((m, k) => ({ i: m, label: T('L') + (k + 2), del: () => marks.splice(k, 1), set: i => { marks[k] = i; } })),
     { i: lapEnd, label: 'End', set: i => { lapEnd = i; } }];
   flags.forEach(fl => {
     const f = document.createElement('div');
     f.className = 'mk'; f.style.left = X(P[fl.i].el) / 10 + '%';
-    f.innerHTML = `<span>${fl.label}${fl.del ? '<b title="удалить">×</b>' : ''}</span>`;
+    f.innerHTML = `<span>${fl.label}${fl.del ? `<b title="${T('delete')}">×</b>` : ''}</span>`;
     if (fl.del) f.querySelector('b').addEventListener('pointerdown', e => { e.stopPropagation(); fl.del(); lapsChanged(); });
     f.addEventListener('pointerdown', e => {
       e.stopPropagation(); e.preventDefault(); try { f.setPointerCapture(e.pointerId); } catch (_) {}
@@ -275,8 +278,8 @@ function info() {
     `<span>⏱ ${fmtDur(p.el)}</span>`,
     `<span>📍 ${km(p.d)} <span class="muted">(${km(Math.max(0, TOTAL - p.d))})</span></span>`,
     p.hr != null ? `<span>❤️ ${p.hr}</span>` : '',
-    `<span>🏃 ${pace(p.avg)} <span class="muted">/</span> ${pace(p.v)} <span class="muted">/км</span></span>`,
-    `<span>${p.avg.toFixed(1)} <span class="muted">/</span> ${p.v.toFixed(1)} <span class="muted">км/ч</span></span>`,
+    `<span>🏃 ${pace(p.avg)} <span class="muted">/</span> ${pace(p.v)} <span class="muted">${T('/km')}</span></span>`,
+    `<span>${p.avg.toFixed(1)} <span class="muted">/</span> ${p.v.toFixed(1)} <span class="muted">${T('km/h')}</span></span>`,
   ].join('');
   const box = document.getElementById('info');
   const pct = X(p.el) / 10, shift = pct < 25 ? '0' : pct > 75 ? '-100%' : '-50%'; // у краёв не вылезать за экран
@@ -382,18 +385,18 @@ function laps() {
   const best = st.reduce((b, x, k) => x.pace != null && x.dist >= 0.8 * maxD && (b < 0 || x.pace < st[b].pace) ? k : b, -1);
   const hasHr = st.some(x => x.hr != null);
   const seg = (a, b) => { const d = P[b].d - P[a].d, t = P[b].el - P[a].el; return `<td>${km(d)}</td><td>—</td><td>${fmtDur(t)}</td><td></td>`; };
-  if (lapStart > 0) rows.push(`<tr class="muted"><td>до К1</td>${seg(0, lapStart)}${hasHr ? '<td></td><td></td>' : ''}</tr>`);
+  if (lapStart > 0) rows.push(`<tr class="muted"><td>${T('before L1')}</td>${seg(0, lapStart)}${hasHr ? '<td></td><td></td>' : ''}</tr>`);
   st.forEach((x, k) => rows.push(`<tr class="lap${k === hlLap ? ' on' : ''}${k === best && n > 2 ? ' best' : ''}" data-k="${k}">
-    <td>К${k + 1}</td><td>${km(x.dist)}</td><td>${x.pace ? fmtDur(x.pace) : '—'}</td><td>${fmtDur(x.time)}</td><td>${x.spd.toFixed(1)}</td>
+    <td>${T('L')}${k + 1}</td><td>${km(x.dist)}</td><td>${x.pace ? fmtDur(x.pace) : '—'}</td><td>${fmtDur(x.time)}</td><td>${x.spd.toFixed(1)}</td>
     ${hasHr ? `<td>${x.hr ?? '—'}</td><td>${x.maxHr ?? '—'}</td>` : ''}</tr>`));
-  if (lapEnd < P.length - 1) rows.push(`<tr class="muted"><td>после End</td>${seg(lapEnd, P.length - 1)}${hasHr ? '<td></td><td></td>' : ''}</tr>`);
+  if (lapEnd < P.length - 1) rows.push(`<tr class="muted"><td>${T('after End')}</td>${seg(lapEnd, P.length - 1)}${hasHr ? '<td></td><td></td>' : ''}</tr>`);
   const custom = localStorage.getItem(LAPS_KEY()) != null;
   document.getElementById('laps').innerHTML = `<div class="bar">
-      <b style="color:var(--fg)">Круги: ${n}</b>${custom ? '' : '<span>(найдены автоматически)</span>'}
-      <button id="addMk">＋ маркер в выбранной точке</button>
-      ${custom ? '<button id="resetMk">вернуть авто</button>' : ''}
-      <span>флажки К1…End тянуть — сдвинуть, × — удалить; серое — вне кругов; строка — подсветить круг</span></div>
-    <table><tr><th>#</th><th>📍 км</th><th>🏃 /км</th><th>⏱</th><th>км/ч</th>${hasHr ? '<th>❤️</th><th>❤️ макс</th>' : ''}</tr>${rows.join('')}</table>`;
+      <b style="color:var(--fg)">${T('Laps: ')}${n}</b>${custom ? '' : `<span>${T('(found automatically)')}</span>`}
+      <button id="addMk">${T('＋ marker at selected point')}</button>
+      ${custom ? `<button id="resetMk">${T('restore auto')}</button>` : ''}
+      <span>${T('drag flags L1…End to move, × to delete; grey — outside laps; click a row to highlight a lap')}</span></div>
+    <table><tr><th>#</th><th>📍 ${T('km')}</th><th>🏃 ${T('/km')}</th><th>⏱</th><th>${T('km/h')}</th>${hasHr ? `<th>❤️</th><th>❤️ ${T('max')}</th>` : ''}</tr>${rows.join('')}</table>`;
   document.getElementById('addMk').onclick = () => { marks.push(sel); lapsChanged(); };
   const rs = document.getElementById('resetMk');
   if (rs) rs.onclick = () => { localStorage.removeItem(LAPS_KEY()); applyLaps(autoLaps()); hlLap = null; lapsChanged(false); };
@@ -433,21 +436,21 @@ addEventListener('resize', () => axis());
 // ---------- загрузка ----------
 (async () => {
   try {
-    if (!ID) throw new Error('Не указан трек (?id=…)');
+    if (!ID) throw new Error(T('No track given (?id=…)'));
     await head();
     const tr = await getJson(`tracks/${ID}.json`);
-    if (!tr) throw new Error('Трек не найден');
+    if (!tr) throw new Error(T('Track not found'));
     prepare(tr.points || []);
-    if (P.length < 2) throw new Error('В треке нет GPS-точек');
+    if (P.length < 2) throw new Error(T('Track has no GPS points'));
 
     document.title = 'Otrava — ' + (tr.name || ID.slice(0, 8));
     document.getElementById('title').textContent = tr.name || ID.slice(0, 8);
-    document.getElementById('date').textContent = tr.start ? new Date(tr.start).toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' }) : '';
+    document.getElementById('date').textContent = tr.start ? new Date(tr.start).toLocaleString(LOCALE, { dateStyle: 'full', timeStyle: 'short' }) : '';
     const dist = tr.distance_m ?? TOTAL, dur = tr.duration_s ?? DUR, mov = tr.moving_s ?? dur;
     const hrs = P.filter(p => p.hr != null).map(p => p.hr);
     document.getElementById('sum').innerHTML = [
-      `<span>📍 <b>${km(dist)}</b> км</span>`, `<span>⏱ <b>${fmtDur(dur)}</b></span>`,
-      `<span>🏃 <b>${dist > 50 ? fmtDur(mov / (dist / 1000)) : '—'}</b> /км</span>`,
+      `<span>📍 <b>${km(dist)}</b> ${T('km')}</span>`, `<span>⏱ <b>${fmtDur(dur)}</b></span>`,
+      `<span>🏃 <b>${dist > 50 ? fmtDur(mov / (dist / 1000)) : '—'}</b> ${T('/km')}</span>`,
       hrs.length ? `<span>❤️ <b>${Math.round(hrs.reduce((a, b) => a + b, 0) / hrs.length)}</b> / ${Math.max(...hrs)}</span>` : '',
     ].join('');
 
@@ -469,7 +472,7 @@ addEventListener('resize', () => axis());
     select(0);
     laps();
   } catch (e) {
-    document.getElementById('title').textContent = 'Ошибка: ' + e.message;
+    document.getElementById('title').textContent = T('Error: ') + e.message;
   }
 })();
 </script>
