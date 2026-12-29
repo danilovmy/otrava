@@ -1,5 +1,17 @@
 [
  {
+  "id": "8b9eae1e-c328-4796-9716-b1de0d9ba6d0",
+  "name": "2026-12-29T19:47+01",
+  "activity": "Langlauf",
+  "file": "tracks\/8b9eae1e-c328-4796-9716-b1de0d9ba6d0.json",
+  "start": 1798570067642,
+  "end": 1798570082559,
+  "distance_m": 117,
+  "duration_s": 14,
+  "moving_s": 14,
+  "max_speed_mps": 7.81
+ },
+ {
   "id": "a57d0c11-a660-4608-8698-581c229eb252",
   "name": "2026-12-29T11:46+01",
   "activity": "Langlauf",
